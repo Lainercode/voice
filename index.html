@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>VHS Sub Reader</title>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #eee; max-width: 760px; margin: 24px auto; padding: 0 16px; }
+    video { width: 100%; max-height: 260px; background: #000; border: 1px solid #333; }
+    textarea { width: 100%; height: 90px; background: #181818; color: #9f9; border: 1px solid #333; margin-top: 8px; }
+    button, input { margin: 8px 6px 0 0; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <h3>Захват субтитров + озвучка (VHS-фильтр)</h3>
+  <button id="startBtn">Захватить экран</button>
+  <button id="toggleLoopBtn" disabled>Авточтение: ВЫКЛ</button>
+  <label>Интервал (мс): <input id="intervalMs" type="number" value="2500" min="800" step="250" /></label>
+  <br />
+  <video id="screenVideo" autoplay muted playsinline></video>
+  <textarea id="ocrText" placeholder="Здесь появится распознанный текст..."></textarea>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script>
+    const video = document.getElementById("screenVideo");
+    const out = document.getElementById("ocrText");
+    const startBtn = document.getElementById("startBtn");
+    const toggleLoopBtn = document.getElementById("toggleLoopBtn");
+    const intervalInput = document.getElementById("intervalMs");
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+
+    let worker = null;
+    let timer = null;
+    let lastSpoken = "";
+
+    // Простой VHS/гнусавый пост-процессор для Web Audio (если подавать внешний <audio> поток)
+    function createVhsChain(audioCtx, sourceNode) {
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 180;
+
+      const nasal = audioCtx.createBiquadFilter();
+      nasal.type = "peaking";
+      nasal.frequency.value = 1050;
+      nasal.Q.value = 2.4;
+      nasal.gain.value = 7;
+
+      const lp = audioCtx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 4200;
+
+      sourceNode.connect(hp);
+      hp.connect(nasal);
+      nasal.connect(lp);
+      lp.connect(audioCtx.destination);
+    }
+
+    function speakBrowser(text) {
+      if (!text || text === lastSpoken) return;
+      lastSpoken = text;
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "ru-RU";
+      u.rate = 1.08;
+      u.pitch = 0.78; // попытка опустить тембр, но это не клон голоса
+      speechSynthesis.speak(u);
+    }
+
+    // Точка подключения внешнего TTS/RVC API (возвращает URL/Blob аудио с нужным голосом)
+    async function speakWithCustomVoice(text) {
+      // Пример заглушки: подставь свой локальный сервер RVC/TTS или API
+      // const res = await fetch("http://127.0.0.1:7860/tts", { method: "POST", body: JSON.stringify({ text, voice: "gavrilov_ref" }) });
+      speakBrowser(text);
+    }
+
+    async function tickOcr() {
+      if (!video.videoWidth || !worker) return;
+      // Берём нижнюю полосу экрана (типичная зона субтитров)
+      const cropY = Math.floor(video.videoHeight * 0.72);
+      const cropH = video.videoHeight - cropY;
+      canvas.width = video.videoWidth;
+      canvas.height = cropH;
+      ctx.drawImage(video, 0, cropY, video.videoWidth, cropH, 0, 0, canvas.width, canvas.height);
+
+      const { data } = await worker.recognize(canvas);
+      const clean = data.text.replace(/\s+/g, " ").trim();
+      if (clean.length >= 3) {
+        out.value = clean;
+        await speakWithCustomVoice(clean);
+      }
+    }
+
+    startBtn.onclick = async () => {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      video.srcObject = stream;
+      if (!worker) {
+        worker = await Tesseract.createWorker("rus");
+      }
+      toggleLoopBtn.disabled = false;
+    };
+
+    toggleLoopBtn.onclick = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        toggleLoopBtn.textContent = "Авточтение: ВЫКЛ";
+      } else {
+        toggleLoopBtn.textContent = "Авточтение: ВКЛ";
+        const ms = Math.max(800, Number(intervalInput.value) || 2500);
+        timer = setInterval(tickOcr, ms);
+      }
+    };
+  </script>
+</body>
+</html>
