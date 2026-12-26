@@ -147,8 +147,9 @@
             <rect id="eyeRight" x="96" y="50" width="12" height="28" rx="4" fill="#ffffff"/>
           </g>
           <g id="avatarMouthGroup" transform="translate(86, 97)">
-            <path id="avatarMouth" d="M -16 0 L 16 0" fill="#0e0e10" stroke="#bf94ff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-            <path id="mouthTongue" d="M -6 3 Q 0 10 6 3 Z" fill="#f472b6" opacity="0"/>
+            <rect id="mouthClosed" x="-16" y="-2" width="32" height="5" rx="2.5" fill="#bf94ff"/>
+            <ellipse id="mouthOpen" cx="0" cy="1" rx="14" ry="1" fill="#0e0e10" stroke="#e9d5ff" stroke-width="2" opacity="0"/>
+            <path id="mouthTongue" d="M-7 5 Q0 12 7 5 Z" fill="#f472b6" opacity="0"/>
           </g>
         </svg>
       </div>
@@ -229,7 +230,7 @@ let ws = null;
 let isBusy = false;
 let voicesReady = false;
 
-/* --- Анимация логотипа Twitch (один родной рот: ровный в тишине, открывается при речи) --- */
+/* --- Анимация логотипа Twitch --- */
 const AVATAR_CHANNEL_KEY = 'twitch_ai_avatar_sync_v1';
 let avatarChannel = null;
 let mouthInterval = null;
@@ -275,39 +276,39 @@ function broadcastAvatar(type, text = '') {
 }
 
 function setMouthOpenness(level) {
-  const mouth = $('avatarMouth');
+  const closed = $('mouthClosed');
+  const open = $('mouthOpen');
   const tongue = $('mouthTongue');
-  if (!mouth || !tongue) return;
+  if (!closed || !open || !tongue) return;
 
   const clamped = isAvatarSpeaking ? Math.max(0, Math.min(1, level)) : 0;
 
   if (clamped < 0.08) {
-    mouth.setAttribute('d', 'M -16 0 L 16 0');
-    mouth.setAttribute('fill', '#0e0e10');
-    mouth.setAttribute('stroke', '#bf94ff');
-    mouth.setAttribute('stroke-width', '4.5');
+    closed.style.opacity = '1';
+    closed.setAttribute('opacity', '1');
+    open.style.opacity = '0';
+    open.setAttribute('opacity', '0');
+    open.setAttribute('ry', '1');
+    tongue.style.opacity = '0';
     tongue.setAttribute('opacity', '0');
     return;
   }
 
-  const halfW = (11 + clamped * 5).toFixed(1);
-  const depth = (4 + clamped * 9).toFixed(1);
-  mouth.setAttribute(
-    'd',
-    `M -${halfW} -1 Q 0 -${(2 + clamped * 2).toFixed(1)} ${halfW} -1 Q ${halfW} ${depth} 0 ${(depth * 1.15).toFixed(1)} Q -${halfW} ${depth} -${halfW} -1 Z`
-  );
-  mouth.setAttribute('fill', '#0e0e10');
-  mouth.setAttribute('stroke', '#e9d5ff');
-  mouth.setAttribute('stroke-width', '2.4');
-  tongue.setAttribute('opacity', clamped > 0.45 ? '0.85' : '0');
+  closed.style.opacity = '0';
+  closed.setAttribute('opacity', '0');
+  const rx = 11 + clamped * 6;
+  const ry = 4 + clamped * 9;
+  open.setAttribute('rx', rx.toFixed(1));
+  open.setAttribute('ry', ry.toFixed(1));
+  open.style.opacity = '1';
+  open.setAttribute('opacity', '1');
+  const tOp = clamped > 0.45 ? '0.9' : '0';
+  tongue.style.opacity = tOp;
+  tongue.setAttribute('opacity', tOp);
 }
 
 function pulseAvatarMouth(boost = 1) {
   if (!isAvatarSpeaking) return;
-  if ('speechSynthesis' in window && $('ttsEnabled')?.checked && !speechSynthesis.speaking && !speechSynthesis.pending) {
-    stopAvatarSpeech(false);
-    return;
-  }
   const target = (0.35 + Math.random() * 0.65) * boost;
   setMouthOpenness(target);
   clearTimeout(mouthResetTimer);
@@ -317,13 +318,17 @@ function pulseAvatarMouth(boost = 1) {
 }
 
 function startAvatarSpeech(text = '', externalSync = false) {
-  stopAvatarSpeech(true);
+  clearInterval(mouthInterval);
+  clearTimeout(mouthResetTimer);
+  mouthInterval = null;
+  mouthResetTimer = null;
+
   isAvatarSpeaking = true;
   $('avatarWrap')?.classList.add('speaking');
   if (!externalSync) broadcastAvatar('speak_start', text);
 
   const words = Math.max(1, (text || '').trim().split(/\s+/).length);
-  const cadenceMs = words > 18 ? 140 : 165;
+  const cadenceMs = words > 18 ? 135 : 155;
   pulseAvatarMouth(1);
 
   mouthInterval = setInterval(() => {
@@ -331,11 +336,7 @@ function startAvatarSpeech(text = '', externalSync = false) {
       stopAvatarSpeech(true);
       return;
     }
-    if ('speechSynthesis' in window && $('ttsEnabled')?.checked && !speechSynthesis.speaking && !speechSynthesis.pending && !externalSync) {
-      stopAvatarSpeech(false);
-      return;
-    }
-    setMouthOpenness(0.15 + Math.random() * 0.85);
+    setMouthOpenness(0.18 + Math.random() * 0.82);
   }, cadenceMs);
 }
 
@@ -555,9 +556,9 @@ if ('speechSynthesis' in window) {
 function speak(text) {
   return new Promise(resolve => {
     const myEpoch = ++speechEpoch;
-    stopAvatarSpeech(false);
 
     if (!$('ttsEnabled').checked || !('speechSynthesis' in window)) {
+      stopAvatarSpeech(false);
       resolve();
       return;
     }
@@ -582,30 +583,27 @@ function speak(text) {
     if (chosen) utter.voice = chosen;
 
     let finished = false;
-    let watchTimer = null;
+    const estimatedMs = Math.min(25000, Math.max(1500, (text.length * 75) / Math.max(0.5, utter.rate)));
+
     const done = () => {
       if (finished) return;
       finished = true;
-      clearInterval(watchTimer);
+      clearTimeout(fallbackTimer);
       if (myEpoch === speechEpoch) stopAvatarSpeech(false);
       resolve();
     };
 
+    const fallbackTimer = setTimeout(() => {
+      if (!finished) done();
+    }, estimatedMs + 2500);
+
     utter.onstart = () => {
       if (myEpoch !== speechEpoch) return;
       startAvatarSpeech(text);
-      watchTimer = setInterval(() => {
-        if (finished || myEpoch !== speechEpoch) {
-          clearInterval(watchTimer);
-          return;
-        }
-        if (!speechSynthesis.speaking && !speechSynthesis.pending) {
-          done();
-        }
-      }, 250);
     };
     utter.onboundary = () => {
-      if (myEpoch !== speechEpoch || !isAvatarSpeaking) return;
+      if (myEpoch !== speechEpoch) return;
+      if (!isAvatarSpeaking) startAvatarSpeech(text);
       pulseAvatarMouth(1.0);
       broadcastAvatar('speak_boundary', text);
     };
@@ -613,9 +611,7 @@ function speak(text) {
     utter.onerror = done;
 
     speechSynthesis.speak(utter);
-    setTimeout(() => {
-      if (!finished && !speechSynthesis.speaking && !speechSynthesis.pending) done();
-    }, 12000);
+    startAvatarSpeech(text);
   });
 }
 
