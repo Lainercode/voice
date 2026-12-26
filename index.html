@@ -212,11 +212,15 @@
       <input type="text" id="triggerInput" placeholder="Триггер в начале (например: ! или !бот, ?). Пусто = отвечать на всё">
     </div>
     <div class="row">
+      <input type="text" id="customTtsUrl" placeholder="Свой TTS URL (опционально, с {text} и {voice})">
+    </div>
+    <div class="row">
       <label class="checkbox-label">
         <input type="checkbox" id="ttsEnabled" checked> Озвучивать ответы
       </label>
       <select id="ttsEngine" title="Движок озвучки для OBS">
         <option value="streamelements" selected>OBS Audio TTS (StreamElements — слышно в OBS)</option>
+        <option value="webAudio">Web Audio (запасной звук для OBS)</option>
         <option value="speech">Web Speech (локальный — часто молчит в OBS)</option>
       </select>
       <select id="streamVoiceSelect" title="Голос StreamElements">
@@ -287,6 +291,23 @@ let ws = null;
 let isBusy = false;
 let voicesReady = false;
 let currentAudio = null;
+let audioCtx = null;
+
+function ensureAudioContext() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  if (!audioCtx) audioCtx = new Ctx();
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+['pointerdown', 'keydown', 'click'].forEach(evName => {
+  window.addEventListener(evName, () => {
+    ensureAudioContext();
+  }, { passive: true });
+});
 
 function setAvatarOnly(enabled) {
   document.documentElement.classList.toggle('avatar-only', enabled);
@@ -476,6 +497,7 @@ function savePrefs() {
   localStorage.setItem('twitch_channel', $('channel').value.trim() || 'strmtvch');
   localStorage.setItem('current_movie', $('currentMovie').value.trim());
   localStorage.setItem('chat_trigger', $('triggerInput').value);
+  localStorage.setItem('tts_custom_url', $('customTtsUrl').value.trim());
   localStorage.setItem('tts_engine', $('ttsEngine').value);
   localStorage.setItem('tts_stream_voice', $('streamVoiceSelect').value);
   localStorage.setItem('tts_voice', $('voiceSelect').value || '');
@@ -493,6 +515,7 @@ function loadSettings() {
   const savedChannel = localStorage.getItem('twitch_channel') || 'strmtvch';
   const savedMovie = localStorage.getItem('current_movie') || '';
   const savedTrigger = localStorage.getItem('chat_trigger') || '';
+  const savedCustomUrl = localStorage.getItem('tts_custom_url') || '';
   const savedModel = localStorage.getItem('gemini_model') || 'gemini-3.5-flash-lite';
   const savedEngine = localStorage.getItem('tts_engine') || 'streamelements';
   const savedStreamVoice = localStorage.getItem('tts_stream_voice') || 'Maxim';
@@ -508,6 +531,7 @@ function loadSettings() {
   $('channel').value = savedChannel;
   $('currentMovie').value = savedMovie;
   $('triggerInput').value = savedTrigger;
+  $('customTtsUrl').value = savedCustomUrl;
   syncModelUI(savedModel);
 
   $('ttsEngine').value = savedEngine;
@@ -568,6 +592,7 @@ $('channel').addEventListener('input', savePrefs);
 $('model').addEventListener('input', savePrefs);
 $('currentMovie').addEventListener('input', savePrefs);
 $('triggerInput').addEventListener('input', savePrefs);
+$('customTtsUrl').addEventListener('input', savePrefs);
 $('ttsEngine').addEventListener('change', savePrefs);
 $('streamVoiceSelect').addEventListener('change', savePrefs);
 
@@ -641,44 +666,136 @@ function stopCurrentAudio() {
   }
 }
 
-function speakViaStreamElements(text, epoch) {
+function playWebAudioFallback(text, epoch) {
   return new Promise(resolve => {
-    stopCurrentAudio();
-    const voice = encodeURIComponent($('streamVoiceSelect').value || 'Maxim');
-    const url = `https://api.streamelements.com/kappa/v2/speech?voice=${voice}&text=${encodeURIComponent(text)}`;
-    const audio = new Audio(url);
+    const ctx = ensureAudioContext();
+    const words = Math.max(3, (text || '').trim().split(/\s+/).length);
+    const durationSec = Math.min(8, Math.max(1.2, words * 0.28));
+
+    startAvatarSpeech(text);
+
+    if (!ctx) {
+      setTimeout(() => {
+        if (epoch === speechEpoch) stopAvatarSpeech(false);
+        resolve();
+      }, durationSec * 1000);
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.001, now);
+    master.gain.exponentialRampToValueAtTime(0.12, now + 0.08);
+    master.gain.setValueAtTime(0.12, now + durationSec - 0.15);
+    master.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+    master.connect(ctx.destination);
+
+    const syllables = Math.min(28, Math.max(4, words * 2));
+    const step = durationSec / syllables;
+    const profile = $('voiceProfile')?.value || 'auto';
+    const baseFreq = profile === 'female' ? 240 : profile === 'male' ? 125 : 175;
+
+    for (let i = 0; i < syllables; i++) {
+      const t = now + i * step;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq + ((i * 37) % 90), t);
+
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.6, t + step * 0.25);
+      g.gain.exponentialRampToValueAtTime(0.001, t + step * 0.9);
+
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t);
+      osc.stop(t + step);
+    }
+
+    setTimeout(() => {
+      try { master.disconnect(); } catch (_) {}
+      if (epoch === speechEpoch) stopAvatarSpeech(false);
+      resolve();
+    }, durationSec * 1000 + 80);
+  });
+}
+
+async function tryAudioUrl(url, text, epoch) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  if (!blob.size || (blob.type && !blob.type.startsWith('audio'))) {
+    throw new Error('Не аудио-ответ');
+  }
+
+  const blobUrl = URL.createObjectURL(blob);
+  await new Promise((resolve, reject) => {
+    const audio = new Audio(blobUrl);
     currentAudio = audio;
 
-    let rate = parseFloat($('rateRange').value);
+    const rate = parseFloat($('rateRange')?.value);
     if (Number.isFinite(rate)) {
       audio.playbackRate = Math.min(1.6, Math.max(0.7, rate));
     }
 
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
+    const cleanup = () => {
+      URL.revokeObjectURL(blobUrl);
       if (currentAudio === audio) currentAudio = null;
-      if (epoch === speechEpoch) stopAvatarSpeech(false);
-      resolve();
     };
 
     audio.onplay = () => {
-      if (epoch !== speechEpoch) return done();
+      if (epoch !== speechEpoch) {
+        audio.pause();
+        cleanup();
+        resolve();
+        return;
+      }
       startAvatarSpeech(text);
     };
-    audio.onended = done;
+    audio.onended = () => {
+      cleanup();
+      if (epoch === speechEpoch) stopAvatarSpeech(false);
+      resolve();
+    };
     audio.onerror = () => {
-      addLog('sys', 'StreamElements TTS недоступен, пробую локальный speechSynthesis.');
-      if (currentAudio === audio) currentAudio = null;
-      resolve(speakViaSpeechSynthesis(text, epoch));
+      cleanup();
+      reject(new Error('Ошибка декодирования'));
     };
 
-    audio.play().catch(() => {
-      if (currentAudio === audio) currentAudio = null;
-      resolve(speakViaSpeechSynthesis(text, epoch));
+    startAvatarSpeech(text);
+    audio.play().catch(err => {
+      cleanup();
+      reject(err);
     });
   });
+}
+
+async function speakViaStreamElements(text, epoch) {
+  stopCurrentAudio();
+  const voice = encodeURIComponent($('streamVoiceSelect').value || 'Maxim');
+  const encodedText = encodeURIComponent(text);
+  const customTemplate = ($('customTtsUrl')?.value || '').trim();
+
+  const urls = [];
+  if (customTemplate) {
+    urls.push(
+      customTemplate
+        .replace('{text}', encodedText)
+        .replace('{voice}', voice)
+    );
+  }
+  urls.push(`https://api.streamelements.com/kappa/v2/speech?voice=${voice}&text=${encodedText}`);
+
+  for (const url of urls) {
+    if (epoch !== speechEpoch) return;
+    try {
+      await tryAudioUrl(url, text, epoch);
+      return;
+    } catch (_) {}
+  }
+
+  addLog('sys', 'Внешний TTS недоступен, включаю Web Audio запасной звук.');
+  await playWebAudioFallback(text, epoch);
 }
 
 function speakViaSpeechSynthesis(text, epoch) {
@@ -734,7 +851,12 @@ function speakViaSpeechSynthesis(text, epoch) {
       broadcastAvatar('speak_boundary', text);
     };
     utter.onend = done;
-    utter.onerror = done;
+    utter.onerror = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(fallbackTimer);
+      resolve(playWebAudioFallback(text, epoch));
+    };
 
     speechSynthesis.speak(utter);
     startAvatarSpeech(text);
@@ -748,6 +870,9 @@ function speak(text) {
     return Promise.resolve();
   }
   const engine = $('ttsEngine').value;
+  if (engine === 'webAudio') {
+    return playWebAudioFallback(text, myEpoch);
+  }
   if (engine === 'speech') {
     return speakViaSpeechSynthesis(text, myEpoch);
   }
