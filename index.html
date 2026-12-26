@@ -6,6 +6,22 @@
 <title>Twitch AI Соведущий — strmtvch</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #9147ff #18181b;
+  }
+  html::-webkit-scrollbar, body::-webkit-scrollbar {
+    width: 10px;
+  }
+  html::-webkit-scrollbar-track, body::-webkit-scrollbar-track {
+    background: #18181b;
+  }
+  html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
+    background: #9147ff;
+    border-radius: 6px;
+  }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: #0e0e10;
@@ -90,6 +106,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    cursor: pointer;
     transform-origin: 50% 85%;
     transition: transform 90ms ease-out;
     filter: drop-shadow(0 0 10px rgba(145, 71, 255, 0.34));
@@ -100,6 +117,36 @@
   @keyframes avatarBob {
     0% { transform: translateY(0px) rotate(-1.5deg) scale(1); }
     100% { transform: translateY(-6px) rotate(1.5deg) scale(1.03); }
+  }
+
+  /* Режим только модельки: прозрачный фон, клик по логотипу возвращает интерфейс */
+  html.avatar-only, body.avatar-only {
+    background: transparent !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+  body.avatar-only .container {
+    max-width: none;
+    height: 100vh;
+    gap: 0;
+  }
+  body.avatar-only .container > .card:not(#avatarCard) {
+    display: none !important;
+  }
+  body.avatar-only #avatarCard {
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    height: 100vh;
+  }
+  body.avatar-only .avatar-stage {
+    height: 100vh;
+    min-height: 100vh;
+    padding: 0;
+  }
+  body.avatar-only .avatar-wrap {
+    width: min(76vw, 76vh);
+    height: min(76vw, 76vh);
   }
 </style>
 </head>
@@ -112,6 +159,7 @@
       <input type="password" id="apiKey" placeholder="Вставь Gemini API ключ (AIza...)">
       <button id="saveKeyBtn">Сохранить ключ</button>
       <button class="secondary" id="toggleKeyBtn">Показать</button>
+      <button class="secondary" id="hideUiBtn">Скрыть интерфейс</button>
     </div>
 
     <div class="row">
@@ -137,7 +185,7 @@
 
   <div class="card" id="avatarCard">
     <div class="avatar-stage">
-      <div class="avatar-wrap" id="avatarWrap">
+      <div class="avatar-wrap" id="avatarWrap" title="Нажми, чтобы вернуть интерфейс">
         <svg id="twitchAvatar" viewBox="0 0 160 170" width="100%" height="100%" aria-hidden="true">
           <path d="M24 14 H142 V102 L106 138 H74 L52 160 V138 H24 Z" fill="#5c16c5" transform="translate(4, 5)"/>
           <path id="avatarBody" d="M24 14 H142 V102 L106 138 H74 L52 160 V138 H24 Z" fill="#9147ff" stroke="#d8b4fe" stroke-width="3" stroke-linejoin="round"/>
@@ -229,6 +277,19 @@ const queue = [];
 let ws = null;
 let isBusy = false;
 let voicesReady = false;
+
+/* --- Переключение режима только модельки (кнопка скрывает, клик по логотипу возвращает) --- */
+function setAvatarOnly(enabled) {
+  document.documentElement.classList.toggle('avatar-only', enabled);
+  document.body.classList.toggle('avatar-only', enabled);
+}
+
+$('hideUiBtn').onclick = () => setAvatarOnly(true);
+$('avatarWrap').onclick = () => {
+  if (document.body.classList.contains('avatar-only')) {
+    setAvatarOnly(false);
+  }
+};
 
 /* --- Анимация логотипа Twitch --- */
 const AVATAR_CHANNEL_KEY = 'twitch_ai_avatar_sync_v1';
