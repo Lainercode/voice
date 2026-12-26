@@ -1,116 +1,817 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
-  <title>VHS Sub Reader</title>
-  <style>
-    body { font-family: sans-serif; background: #111; color: #eee; max-width: 760px; margin: 24px auto; padding: 0 16px; }
-    video { width: 100%; max-height: 260px; background: #000; border: 1px solid #333; }
-    textarea { width: 100%; height: 90px; background: #181818; color: #9f9; border: 1px solid #333; margin-top: 8px; }
-    button, input { margin: 8px 6px 0 0; padding: 8px 12px; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Twitch AI Соведущий — strmtvch</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0e0e10;
+    color: #efeff1;
+    padding: 16px;
+    line-height: 1.4;
+  }
+  .container { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: #18181b;
+    border: 1px solid #2c2c32;
+    border-radius: 10px;
+    padding: 14px;
+  }
+  h1 { font-size: 18px; margin-bottom: 10px; color: #bf94ff; }
+  h2 { font-size: 14px; margin-bottom: 8px; color: #adadb8; text-transform: uppercase; letter-spacing: 0.5px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .row:last-child { margin-bottom: 0; }
+  input[type="text"], input[type="password"], select {
+    flex: 1;
+    min-width: 170px;
+    background: #0e0e10;
+    border: 1px solid #3a3a40;
+    color: #efeff1;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 14px;
+  }
+  input[type="range"] { flex: 1; min-width: 130px; accent-color: #9147ff; }
+  input:focus, select:focus { outline: none; border-color: #9147ff; }
+  button {
+    background: #9147ff;
+    color: #fff;
+    border: none;
+    padding: 8px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: #772ce8; }
+  button.secondary { background: #2c2c32; }
+  button.secondary:hover { background: #3a3a40; }
+  button.danger { background: #b91c1c; }
+  button.danger:hover { background: #991b1b; }
+  .status { font-size: 12px; padding: 4px 8px; border-radius: 4px; background: #2c2c32; }
+  .status.ok { background: #14532d; color: #86efac; }
+  .status.err { background: #7f1d1d; color: #fca5a5; }
+  .checkbox-label, .slider-label { font-size: 13px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .slider-label { min-width: 145px; justify-content: space-between; cursor: default; }
+  .hidden { display: none !important; }
+  #log {
+    height: 280px;
+    overflow-y: auto;
+    background: #0e0e10;
+    border: 1px solid #2c2c32;
+    border-radius: 6px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .msg { padding: 6px 8px; border-radius: 6px; background: #1f1f23; }
+  .msg.bot { background: #261b3d; border-left: 3px solid #9147ff; }
+  .msg.sys { background: transparent; color: #8a8a93; font-size: 12px; padding: 2px 4px; }
+  .msg .meta { font-size: 11px; color: #adadb8; margin-bottom: 2px; }
+
+  .avatar-stage {
+    position: relative;
+    min-height: 210px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    padding: 12px;
+    overflow: hidden;
+  }
+  .avatar-wrap {
+    width: 148px;
+    height: 158px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform-origin: 50% 85%;
+    transition: transform 90ms ease-out;
+    filter: drop-shadow(0 0 10px rgba(145, 71, 255, 0.34));
+  }
+  .avatar-wrap.speaking {
+    animation: avatarBob 0.36s ease-in-out infinite alternate;
+  }
+  @keyframes avatarBob {
+    0% { transform: translateY(0px) rotate(-1.5deg) scale(1); }
+    100% { transform: translateY(-6px) rotate(1.5deg) scale(1.03); }
+  }
+</style>
 </head>
 <body>
-  <h3>Захват субтитров + озвучка (VHS-фильтр)</h3>
-  <button id="startBtn">Захватить экран</button>
-  <button id="toggleLoopBtn" disabled>Авточтение: ВЫКЛ</button>
-  <label>Интервал (мс): <input id="intervalMs" type="number" value="2500" min="800" step="250" /></label>
-  <br />
-  <video id="screenVideo" autoplay muted playsinline></video>
-  <textarea id="ocrText" placeholder="Здесь появится распознанный текст..."></textarea>
+<div class="container">
+  <div class="card">
+    <h1>Twitch AI Соведущий</h1>
 
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script>
-    const video = document.getElementById("screenVideo");
-    const out = document.getElementById("ocrText");
-    const startBtn = document.getElementById("startBtn");
-    const toggleLoopBtn = document.getElementById("toggleLoopBtn");
-    const intervalInput = document.getElementById("intervalMs");
+    <div class="row">
+      <input type="password" id="apiKey" placeholder="Вставь Gemini API ключ (AIza...)">
+      <button id="saveKeyBtn">Сохранить ключ</button>
+      <button class="secondary" id="toggleKeyBtn">Показать</button>
+    </div>
 
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
+    <div class="row">
+      <select id="modelSelect" title="Выбор модели Gemini">
+        <option value="gemini-3.5-flash-lite" selected>gemini-3.5-flash-lite (по умолчанию)</option>
+        <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+        <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+        <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+        <option value="custom">Своя модель (вручную)...</option>
+      </select>
+      <input type="text" id="model" value="gemini-3.5-flash-lite" class="hidden" placeholder="Введи имя модели вручную">
+      <input type="text" id="channel" value="strmtvch" placeholder="Канал Twitch">
+      <button id="connectBtn">Подключить чат</button>
+      <span id="twitchStatus" class="status">Отключено</span>
+    </div>
 
-    let worker = null;
-    let timer = null;
-    let lastSpoken = "";
+    <div class="row">
+      <label class="checkbox-label">
+        <input type="checkbox" id="autoConnect" checked> Автоподключать чат при открытии
+      </label>
+    </div>
+  </div>
 
-    // Простой VHS/гнусавый пост-процессор для Web Audio (если подавать внешний <audio> поток)
-    function createVhsChain(audioCtx, sourceNode) {
-      const hp = audioCtx.createBiquadFilter();
-      hp.type = "highpass";
-      hp.frequency.value = 180;
+  <div class="card" id="avatarCard">
+    <div class="avatar-stage">
+      <div class="avatar-wrap" id="avatarWrap">
+        <svg id="twitchAvatar" viewBox="0 0 160 170" width="100%" height="100%" aria-hidden="true">
+          <path d="M24 14 H142 V102 L106 138 H74 L52 160 V138 H24 Z" fill="#5c16c5" transform="translate(4, 5)"/>
+          <path id="avatarBody" d="M24 14 H142 V102 L106 138 H74 L52 160 V138 H24 Z" fill="#9147ff" stroke="#d8b4fe" stroke-width="3" stroke-linejoin="round"/>
+          <path d="M38 28 H128 V95 L101 122 H72 L55 139 V122 H38 Z" fill="#14111d"/>
+          <g id="avatarEyes">
+            <rect id="eyeLeft" x="64" y="50" width="12" height="28" rx="4" fill="#ffffff"/>
+            <rect id="eyeRight" x="96" y="50" width="12" height="28" rx="4" fill="#ffffff"/>
+          </g>
+          <g id="avatarMouthGroup" transform="translate(86, 97)">
+            <path id="avatarMouth" d="M -16 0 L 16 0" fill="#0e0e10" stroke="#bf94ff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path id="mouthTongue" d="M -6 3 Q 0 10 6 3 Z" fill="#f472b6" opacity="0"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </div>
 
-      const nasal = audioCtx.createBiquadFilter();
-      nasal.type = "peaking";
-      nasal.frequency.value = 1050;
-      nasal.Q.value = 2.4;
-      nasal.gain.value = 7;
+  <div class="card">
+    <h2>Контекст и озвучка</h2>
+    <div class="row">
+      <input type="text" id="currentMovie" placeholder="Текущий фильм (оставь пустым для обычного общения)">
+    </div>
+    <div class="row">
+      <input type="text" id="triggerInput" placeholder="Триггер в начале (например: ! или !бот, ?). Пусто = отвечать на всё">
+    </div>
+    <div class="row">
+      <label class="checkbox-label">
+        <input type="checkbox" id="ttsEnabled" checked> Озвучивать ответы
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" id="allLangVoices"> Все языки голосов
+      </label>
+    </div>
+    <div class="row">
+      <select id="genderFilter" title="Фильтр голосов">
+        <option value="all">Голоса: все</option>
+        <option value="female">Женские (поиск)</option>
+        <option value="male">Мужские (поиск)</option>
+      </select>
+      <select id="voiceProfile" title="Коррекция пола/характера">
+        <option value="auto">Профиль: авто (без сдвига)</option>
+        <option value="female">Профиль: женский (чуть выше)</option>
+        <option value="male">Профиль: мужской (ниже/плотнее)</option>
+      </select>
+      <select id="voiceSelect"></select>
+    </div>
+    <div class="row">
+      <span class="slider-label">Скорость: <strong id="rateVal">1.05</strong></span>
+      <input type="range" id="rateRange" min="0.6" max="1.7" step="0.05" value="1.05">
+      <span class="slider-label">Тембр: <strong id="pitchVal">1.00</strong></span>
+      <input type="range" id="pitchRange" min="0.0" max="2.0" step="0.05" value="1.00">
+      <button class="secondary" id="testVoiceBtn">Тест голоса</button>
+    </div>
+  </div>
 
-      const lp = audioCtx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.value = 4200;
+  <div class="card">
+    <h2>Тестовое окно (проверка без стрима)</h2>
+    <div class="row">
+      <input type="text" id="testInput" placeholder="Напиши сообщение боту и нажми Enter...">
+      <button id="testSendBtn">Отправить</button>
+      <button class="secondary" id="stopSpeakBtn">Стоп голос</button>
+      <button class="danger" id="clearLogBtn">Очистить</button>
+    </div>
+  </div>
 
-      sourceNode.connect(hp);
-      hp.connect(nasal);
-      nasal.connect(lp);
-      lp.connect(audioCtx.destination);
+  <div class="card">
+    <h2>Лог чата и ответов</h2>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const MOODS = [
+  "Сейчас добавь лёгкий сарказм или шутку над ситуацией или киношным клише.",
+  "Сейчас ответь неожиданно серьёзно и вдумчиво, как режиссёр или философ.",
+  "Сейчас дай один короткий интересный факт в тему (если уместно).",
+  "Сейчас отреагируй максимально кратко, живо и немного дерзко, как уставший зритель.",
+  "Сейчас ответь тепло и с иронией, поддержи разговор с чатом."
+];
+
+const FEMALE_HINTS = ['female', 'woman', 'irina', 'svetlana', 'elena', 'milena', 'katya', 'anna', 'maria', 'tatyana', 'google русский', 'yandex', 'zira', 'samantha', 'victoria', 'amelie'];
+const MALE_HINTS = ['male', 'man', 'dmitry', 'pavel', 'maxim', 'alexander', 'ivan', 'sergey', 'nikolay', 'boris', 'david', 'mark', 'daniel', 'arthur'];
+
+const memory = [];
+const queue = [];
+let ws = null;
+let isBusy = false;
+let voicesReady = false;
+
+/* --- Анимация логотипа Twitch (один родной рот: ровный в тишине, открывается при речи) --- */
+const AVATAR_CHANNEL_KEY = 'twitch_ai_avatar_sync_v1';
+let avatarChannel = null;
+let mouthInterval = null;
+let mouthResetTimer = null;
+let blinkTimer = null;
+let isAvatarSpeaking = false;
+let speechEpoch = 0;
+let lastAvatarEventTs = 0;
+
+function handleAvatarSignal(data) {
+  if (!data || !data.type || !data.ts) return;
+  if (data.ts <= lastAvatarEventTs) return;
+  lastAvatarEventTs = data.ts;
+
+  if (data.type === 'speak_start') {
+    startAvatarSpeech(data.text || '', true);
+  } else if (data.type === 'speak_boundary') {
+    if (isAvatarSpeaking) pulseAvatarMouth(1.0);
+  } else if (data.type === 'speak_end') {
+    stopAvatarSpeech(true);
+  }
+}
+
+try {
+  if ('BroadcastChannel' in window) {
+    avatarChannel = new BroadcastChannel(AVATAR_CHANNEL_KEY);
+    avatarChannel.onmessage = ev => handleAvatarSignal(ev?.data);
+  }
+} catch (_) {}
+
+window.addEventListener('storage', ev => {
+  if (ev.key !== AVATAR_CHANNEL_KEY || !ev.newValue) return;
+  try {
+    handleAvatarSignal(JSON.parse(ev.newValue));
+  } catch (_) {}
+});
+
+function broadcastAvatar(type, text = '') {
+  const payload = { type, text, ts: Date.now() };
+  lastAvatarEventTs = payload.ts;
+  try { avatarChannel?.postMessage(payload); } catch (_) {}
+  try { localStorage.setItem(AVATAR_CHANNEL_KEY, JSON.stringify(payload)); } catch (_) {}
+}
+
+function setMouthOpenness(level) {
+  const mouth = $('avatarMouth');
+  const tongue = $('mouthTongue');
+  if (!mouth || !tongue) return;
+
+  const clamped = isAvatarSpeaking ? Math.max(0, Math.min(1, level)) : 0;
+
+  if (clamped < 0.08) {
+    mouth.setAttribute('d', 'M -16 0 L 16 0');
+    mouth.setAttribute('fill', '#0e0e10');
+    mouth.setAttribute('stroke', '#bf94ff');
+    mouth.setAttribute('stroke-width', '4.5');
+    tongue.setAttribute('opacity', '0');
+    return;
+  }
+
+  const halfW = (11 + clamped * 5).toFixed(1);
+  const depth = (4 + clamped * 9).toFixed(1);
+  mouth.setAttribute(
+    'd',
+    `M -${halfW} -1 Q 0 -${(2 + clamped * 2).toFixed(1)} ${halfW} -1 Q ${halfW} ${depth} 0 ${(depth * 1.15).toFixed(1)} Q -${halfW} ${depth} -${halfW} -1 Z`
+  );
+  mouth.setAttribute('fill', '#0e0e10');
+  mouth.setAttribute('stroke', '#e9d5ff');
+  mouth.setAttribute('stroke-width', '2.4');
+  tongue.setAttribute('opacity', clamped > 0.45 ? '0.85' : '0');
+}
+
+function pulseAvatarMouth(boost = 1) {
+  if (!isAvatarSpeaking) return;
+  if ('speechSynthesis' in window && $('ttsEnabled')?.checked && !speechSynthesis.speaking && !speechSynthesis.pending) {
+    stopAvatarSpeech(false);
+    return;
+  }
+  const target = (0.35 + Math.random() * 0.65) * boost;
+  setMouthOpenness(target);
+  clearTimeout(mouthResetTimer);
+  mouthResetTimer = setTimeout(() => {
+    if (isAvatarSpeaking) setMouthOpenness(0.14);
+  }, 115);
+}
+
+function startAvatarSpeech(text = '', externalSync = false) {
+  stopAvatarSpeech(true);
+  isAvatarSpeaking = true;
+  $('avatarWrap')?.classList.add('speaking');
+  if (!externalSync) broadcastAvatar('speak_start', text);
+
+  const words = Math.max(1, (text || '').trim().split(/\s+/).length);
+  const cadenceMs = words > 18 ? 140 : 165;
+  pulseAvatarMouth(1);
+
+  mouthInterval = setInterval(() => {
+    if (!isAvatarSpeaking) {
+      stopAvatarSpeech(true);
+      return;
     }
-
-    function speakBrowser(text) {
-      if (!text || text === lastSpoken) return;
-      lastSpoken = text;
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "ru-RU";
-      u.rate = 1.08;
-      u.pitch = 0.78; // попытка опустить тембр, но это не клон голоса
-      speechSynthesis.speak(u);
+    if ('speechSynthesis' in window && $('ttsEnabled')?.checked && !speechSynthesis.speaking && !speechSynthesis.pending && !externalSync) {
+      stopAvatarSpeech(false);
+      return;
     }
+    setMouthOpenness(0.15 + Math.random() * 0.85);
+  }, cadenceMs);
+}
 
-    // Точка подключения внешнего TTS/RVC API (возвращает URL/Blob аудио с нужным голосом)
-    async function speakWithCustomVoice(text) {
-      // Пример заглушки: подставь свой локальный сервер RVC/TTS или API
-      // const res = await fetch("http://127.0.0.1:7860/tts", { method: "POST", body: JSON.stringify({ text, voice: "gavrilov_ref" }) });
-      speakBrowser(text);
+function stopAvatarSpeech(externalSync = false) {
+  isAvatarSpeaking = false;
+  clearInterval(mouthInterval);
+  clearTimeout(mouthResetTimer);
+  mouthInterval = null;
+  mouthResetTimer = null;
+  setMouthOpenness(0);
+  $('avatarWrap')?.classList.remove('speaking');
+  if (!externalSync) broadcastAvatar('speak_end');
+}
+
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  blinkTimer = setTimeout(() => {
+    const left = $('eyeLeft');
+    const right = $('eyeRight');
+    if (left && right) {
+      left.setAttribute('y', '62');
+      left.setAttribute('height', '4');
+      right.setAttribute('y', '62');
+      right.setAttribute('height', '4');
+      setTimeout(() => {
+        left.setAttribute('y', '50');
+        left.setAttribute('height', '28');
+        right.setAttribute('y', '50');
+        right.setAttribute('height', '28');
+      }, 130);
     }
+    scheduleBlink();
+  }, 2600 + Math.random() * 3200);
+}
+scheduleBlink();
 
-    async function tickOcr() {
-      if (!video.videoWidth || !worker) return;
-      // Берём нижнюю полосу экрана (типичная зона субтитров)
-      const cropY = Math.floor(video.videoHeight * 0.72);
-      const cropH = video.videoHeight - cropY;
-      canvas.width = video.videoWidth;
-      canvas.height = cropH;
-      ctx.drawImage(video, 0, cropY, video.videoWidth, cropH, 0, 0, canvas.width, canvas.height);
+function detectGender(voice) {
+  const hay = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+  if (FEMALE_HINTS.some(h => hay.includes(h))) return 'female';
+  if (MALE_HINTS.some(h => hay.includes(h))) return 'male';
+  return 'unknown';
+}
 
-      const { data } = await worker.recognize(canvas);
-      const clean = data.text.replace(/\s+/g, " ").trim();
-      if (clean.length >= 3) {
-        out.value = clean;
-        await speakWithCustomVoice(clean);
-      }
+function getActiveModel() {
+  if ($('modelSelect').value === 'custom') {
+    return $('model').value.trim() || 'gemini-3.5-flash-lite';
+  }
+  return $('modelSelect').value;
+}
+
+function syncModelUI(modelValue) {
+  const val = (modelValue || 'gemini-3.5-flash-lite').trim();
+  const options = [...$('modelSelect').options].map(o => o.value);
+  if (options.includes(val) && val !== 'custom') {
+    $('modelSelect').value = val;
+    $('model').value = val;
+    $('model').classList.add('hidden');
+  } else {
+    $('modelSelect').value = 'custom';
+    $('model').value = val;
+    $('model').classList.remove('hidden');
+  }
+}
+
+function savePrefs() {
+  localStorage.setItem('gemini_api_key', $('apiKey').value.trim());
+  localStorage.setItem('gemini_model', getActiveModel());
+  localStorage.setItem('twitch_channel', $('channel').value.trim() || 'strmtvch');
+  localStorage.setItem('current_movie', $('currentMovie').value.trim());
+  localStorage.setItem('chat_trigger', $('triggerInput').value);
+  localStorage.setItem('tts_voice', $('voiceSelect').value || '');
+  localStorage.setItem('tts_gender_filter', $('genderFilter').value);
+  localStorage.setItem('tts_voice_profile', $('voiceProfile').value);
+  localStorage.setItem('tts_all_langs', $('allLangVoices').checked ? '1' : '0');
+  localStorage.setItem('tts_rate', $('rateRange').value);
+  localStorage.setItem('tts_pitch', $('pitchRange').value);
+  localStorage.setItem('tts_enabled', $('ttsEnabled').checked ? '1' : '0');
+  localStorage.setItem('auto_connect', $('autoConnect').checked ? '1' : '0');
+}
+
+function loadSettings() {
+  const savedKey = localStorage.getItem('gemini_api_key') || '';
+  const savedChannel = localStorage.getItem('twitch_channel') || 'strmtvch';
+  const savedMovie = localStorage.getItem('current_movie') || '';
+  const savedTrigger = localStorage.getItem('chat_trigger') || '';
+  const savedModel = localStorage.getItem('gemini_model') || 'gemini-3.5-flash-lite';
+  const savedRate = parseFloat(localStorage.getItem('tts_rate') || '1.05');
+  const savedPitch = parseFloat(localStorage.getItem('tts_pitch') || '1.00');
+  const savedEnabled = localStorage.getItem('tts_enabled');
+  const savedAuto = localStorage.getItem('auto_connect');
+  const savedFilter = localStorage.getItem('tts_gender_filter');
+  const savedProfile = localStorage.getItem('tts_voice_profile');
+  const savedAllLangs = localStorage.getItem('tts_all_langs');
+
+  $('apiKey').value = savedKey;
+  $('channel').value = savedChannel;
+  $('currentMovie').value = savedMovie;
+  $('triggerInput').value = savedTrigger;
+  syncModelUI(savedModel);
+
+  if (savedFilter) $('genderFilter').value = savedFilter;
+  if (savedProfile) $('voiceProfile').value = savedProfile;
+  if (savedAllLangs !== null) $('allLangVoices').checked = savedAllLangs === '1';
+
+  $('rateRange').value = Number.isFinite(savedRate) ? savedRate : 1.05;
+  $('pitchRange').value = Number.isFinite(savedPitch) ? savedPitch : 1.00;
+  $('rateVal').textContent = Number($('rateRange').value).toFixed(2);
+  $('pitchVal').textContent = Number($('pitchRange').value).toFixed(2);
+
+  if (savedEnabled !== null) $('ttsEnabled').checked = savedEnabled === '1';
+  if (savedAuto !== null) $('autoConnect').checked = savedAuto === '1';
+
+  if (savedKey) addLog('sys', 'Сохранённый API ключ и настройки загружены из браузера.');
+}
+
+function matchesTrigger(message) {
+  const raw = $('triggerInput').value.trim();
+  if (!raw) return true;
+  const msgLower = message.trim().toLowerCase();
+  const triggers = raw.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+  if (!triggers.length) return true;
+  return triggers.some(t => msgLower.startsWith(t));
+}
+
+$('saveKeyBtn').onclick = () => {
+  savePrefs();
+  const key = $('apiKey').value.trim();
+  addLog('sys', key ? `API ключ и все настройки сохранены (модель: ${getActiveModel()}).` : 'Ключ очищен.');
+};
+
+$('toggleKeyBtn').onclick = () => {
+  const inp = $('apiKey');
+  const isPass = inp.type === 'password';
+  inp.type = isPass ? 'text' : 'password';
+  $('toggleKeyBtn').textContent = isPass ? 'Скрыть' : 'Показать';
+};
+
+$('modelSelect').addEventListener('change', () => {
+  if ($('modelSelect').value === 'custom') {
+    $('model').classList.remove('hidden');
+    $('model').focus();
+  } else {
+    $('model').classList.add('hidden');
+    $('model').value = $('modelSelect').value;
+  }
+  savePrefs();
+});
+
+$('apiKey').addEventListener('input', savePrefs);
+$('channel').addEventListener('input', savePrefs);
+$('model').addEventListener('input', savePrefs);
+$('currentMovie').addEventListener('input', savePrefs);
+$('triggerInput').addEventListener('input', savePrefs);
+
+$('rateRange').addEventListener('input', () => {
+  $('rateVal').textContent = Number($('rateRange').value).toFixed(2);
+  savePrefs();
+});
+$('pitchRange').addEventListener('input', () => {
+  $('pitchVal').textContent = Number($('pitchRange').value).toFixed(2);
+  savePrefs();
+});
+$('ttsEnabled').addEventListener('change', savePrefs);
+$('autoConnect').addEventListener('change', savePrefs);
+$('voiceProfile').addEventListener('change', savePrefs);
+
+function loadVoices() {
+  if (!('speechSynthesis' in window)) return;
+  const voices = speechSynthesis.getVoices();
+  if (!voices.length) return;
+  voicesReady = true;
+
+  const savedVoice = localStorage.getItem('tts_voice') || '';
+  const filter = $('genderFilter').value;
+  const allLangs = $('allLangVoices').checked;
+  const sel = $('voiceSelect');
+  sel.innerHTML = '';
+
+  let list = allLangs ? voices : voices.filter(v => v.lang.toLowerCase().startsWith('ru'));
+  if (!list.length) list = voices;
+
+  if (filter === 'female' || filter === 'male') {
+    const matched = list.filter(v => detectGender(v) === filter);
+    if (matched.length) list = matched;
+  }
+
+  list.forEach(v => {
+    const g = detectGender(v);
+    const gLabel = g === 'female' ? 'Ж' : g === 'male' ? 'М' : '?';
+    const opt = document.createElement('option');
+    opt.value = v.name;
+    opt.textContent = `[${gLabel}] ${v.name} (${v.lang})`;
+    sel.appendChild(opt);
+  });
+
+  if (savedVoice && [...sel.options].some(o => o.value === savedVoice)) {
+    sel.value = savedVoice;
+  }
+}
+
+$('genderFilter').addEventListener('change', () => {
+  loadVoices();
+  savePrefs();
+});
+$('allLangVoices').addEventListener('change', () => {
+  loadVoices();
+  savePrefs();
+});
+$('voiceSelect').addEventListener('change', savePrefs);
+
+if ('speechSynthesis' in window) {
+  speechSynthesis.onvoiceschanged = loadVoices;
+  loadVoices();
+  setTimeout(loadVoices, 400);
+}
+
+function speak(text) {
+  return new Promise(resolve => {
+    const myEpoch = ++speechEpoch;
+    stopAvatarSpeech(false);
+
+    if (!$('ttsEnabled').checked || !('speechSynthesis' in window)) {
+      resolve();
+      return;
     }
+    if (!voicesReady) loadVoices();
+    speechSynthesis.cancel();
 
-    startBtn.onclick = async () => {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      video.srcObject = stream;
-      if (!worker) {
-        worker = await Tesseract.createWorker("rus");
-      }
-      toggleLoopBtn.disabled = false;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'ru-RU';
+
+    let rate = parseFloat($('rateRange').value);
+    if (!Number.isFinite(rate)) rate = 1.05;
+    let pitch = parseFloat($('pitchRange').value);
+    if (!Number.isFinite(pitch)) pitch = 1.00;
+    const profile = $('voiceProfile').value;
+    if (profile === 'female') pitch += 0.18;
+    if (profile === 'male') pitch -= 0.18;
+
+    utter.rate = Math.min(2.0, Math.max(0.1, rate));
+    utter.pitch = Math.min(2.0, Math.max(0.0, pitch));
+
+    const chosen = speechSynthesis.getVoices().find(v => v.name === $('voiceSelect').value);
+    if (chosen) utter.voice = chosen;
+
+    let finished = false;
+    let watchTimer = null;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearInterval(watchTimer);
+      if (myEpoch === speechEpoch) stopAvatarSpeech(false);
+      resolve();
     };
 
-    toggleLoopBtn.onclick = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-        toggleLoopBtn.textContent = "Авточтение: ВЫКЛ";
-      } else {
-        toggleLoopBtn.textContent = "Авточтение: ВКЛ";
-        const ms = Math.max(800, Number(intervalInput.value) || 2500);
-        timer = setInterval(tickOcr, ms);
-      }
+    utter.onstart = () => {
+      if (myEpoch !== speechEpoch) return;
+      startAvatarSpeech(text);
+      watchTimer = setInterval(() => {
+        if (finished || myEpoch !== speechEpoch) {
+          clearInterval(watchTimer);
+          return;
+        }
+        if (!speechSynthesis.speaking && !speechSynthesis.pending) {
+          done();
+        }
+      }, 250);
     };
-  </script>
+    utter.onboundary = () => {
+      if (myEpoch !== speechEpoch || !isAvatarSpeaking) return;
+      pulseAvatarMouth(1.0);
+      broadcastAvatar('speak_boundary', text);
+    };
+    utter.onend = done;
+    utter.onerror = done;
+
+    speechSynthesis.speak(utter);
+    setTimeout(() => {
+      if (!finished && !speechSynthesis.speaking && !speechSynthesis.pending) done();
+    }, 12000);
+  });
+}
+
+$('testVoiceBtn').onclick = () => {
+  speak('Проверка голоса, скорости и тембра для стрима.');
+};
+$('stopSpeakBtn').onclick = () => {
+  speechEpoch++;
+  queue.length = 0;
+  speechSynthesis.cancel();
+  stopAvatarSpeech(false);
+  addLog('sys', 'Озвучка остановлена, очередь очищена.');
+};
+$('clearLogBtn').onclick = () => { $('log').innerHTML = ''; };
+
+function addLog(type, text, meta = '') {
+  const div = document.createElement('div');
+  div.className = `msg ${type}`;
+  if (meta) {
+    const m = document.createElement('div');
+    m.className = 'meta';
+    m.textContent = meta;
+    div.appendChild(m);
+  }
+  const body = document.createElement('div');
+  body.textContent = text;
+  div.appendChild(body);
+  const log = $('log');
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function enqueueMessage(user, message) {
+  queue.push({ user, message });
+  if (isBusy) {
+    addLog('sys', `В очереди (позиция ${queue.length}): ${user}`);
+    return;
+  }
+  processQueue();
+}
+
+async function processQueue() {
+  if (isBusy || !queue.length) return;
+  isBusy = true;
+
+  const { user, message } = queue.shift();
+  try {
+    await askGemini(user, message);
+  } finally {
+    isBusy = false;
+    if (queue.length) {
+      processQueue();
+    }
+  }
+}
+
+async function askGemini(user, message) {
+  const apiKey = $('apiKey').value.trim() || localStorage.getItem('gemini_api_key');
+  if (!apiKey) {
+    addLog('sys', 'Ошибка: сначала вставь и сохрани Gemini API ключ.');
+    return;
+  }
+
+  const model = getActiveModel();
+  const movie = $('currentMovie').value.trim();
+  const mood = MOODS[Math.floor(Math.random() * MOODS.length)];
+
+  const movieContext = movie
+    ? `Сейчас на стриме идёт фильм: "${movie}". Если вопрос про кино — опирайся на него. Если вопрос сторонний — не притягивай фильм за уши, отвечай нормально.`
+    : `Фильма сейчас нет — просто общаемся на стриме. Отвечай на любые темы от зрителей.`;
+
+  const historyText = memory.length
+    ? `\nНе повторяй формулировки и интонацию из своих прошлых реплик:\n- ${memory.join('\n- ')}`
+    : '';
+
+  const systemPrompt = [
+    `Ты живой, непредсказуемый соведущий на Twitch-стриме канала ${$('channel').value.trim()}.`,
+    movieContext,
+    `Правило подачи: ${mood}`,
+    `Строго запрещено упоминать, угадывать или выдумывать город, страну, регион, адрес, IP-адреса или локацию стримера.`,
+    `Отвечай коротко (1–2 предложения, до 35 слов), живым разговорным русским языком, без шаблонных вступлений, без мата, оскорблений, политики и запрещённых на Twitch слов.`,
+    historyText
+  ].join('\n');
+
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: `Зритель ${user} пишет: "${message}"` }] }],
+        generationConfig: { temperature: 0.9, maxOutputTokens: 120 }
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!reply) throw new Error('Пустой ответ от модели');
+
+    memory.push(reply);
+    if (memory.length > 5) memory.shift();
+
+    addLog('bot', reply, `Бот (${model}) • настроение: ${mood.slice(0, 34)}...`);
+    await speak(reply);
+  } catch (err) {
+    addLog('sys', `Ошибка Gemini: ${err.message}`);
+  }
+}
+
+function sendTest() {
+  const text = $('testInput').value.trim();
+  if (!text) return;
+  $('testInput').value = '';
+  addLog('', text, 'Тест (ты)');
+  if (!matchesTrigger(text)) {
+    addLog('sys', 'Пропущено: сообщение не начинается с заданного триггера.');
+    return;
+  }
+  enqueueMessage('Тестер', text);
+}
+$('testSendBtn').onclick = sendTest;
+$('testInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') sendTest();
+});
+
+function setStatus(text, cls = '') {
+  const s = $('twitchStatus');
+  s.textContent = text;
+  s.className = `status ${cls}`;
+}
+
+function connectTwitch() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    ws.close();
+    ws = null;
+    $('connectBtn').textContent = 'Подключить чат';
+    setStatus('Отключено');
+    return;
+  }
+
+  const channel = ($('channel').value.trim() || 'strmtvch').toLowerCase().replace(/^#/, '');
+  savePrefs();
+
+  setStatus('Подключение...');
+  ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+
+  ws.onopen = () => {
+    const anonNick = 'justinfan' + Math.floor(10000 + Math.random() * 89999);
+    ws.send('CAP REQ :twitch.tv/tags');
+    ws.send('PASS SCHMOOPIIE');
+    ws.send(`NICK ${anonNick}`);
+    ws.send(`JOIN #${channel}`);
+    setStatus(`В чате #${channel}`, 'ok');
+    $('connectBtn').textContent = 'Отключить чат';
+    addLog('sys', `Подключено к чату Twitch #${channel}`);
+  };
+
+  ws.onmessage = event => {
+    const lines = event.data.split('\r\n');
+    for (const line of lines) {
+      if (line.startsWith('PING')) {
+        ws.send('PONG :tmi.twitch.tv');
+        continue;
+      }
+      if (!line.includes('PRIVMSG')) continue;
+
+      const msgMatch = line.match(/PRIVMSG #[^ ]+ :(.+)$/);
+      const userMatch = line.match(/display-name=([^;]*)/) || line.match(/:([^!]+)!/);
+      if (!msgMatch) continue;
+
+      const message = msgMatch[1].trim();
+      const user = (userMatch && userMatch[1]) ? userMatch[1] : 'Зритель';
+
+      addLog('', message, `Twitch • ${user}`);
+
+      if (!matchesTrigger(message)) continue;
+      enqueueMessage(user, message);
+    }
+  };
+
+  ws.onerror = () => setStatus('Ошибка сети', 'err');
+  ws.onclose = () => {
+    setStatus('Отключено');
+    $('connectBtn').textContent = 'Подключить чат';
+  };
+}
+
+$('connectBtn').onclick = connectTwitch;
+
+loadSettings();
+stopAvatarSpeech(true);
+if ($('autoConnect').checked) {
+  connectTwitch();
+}
+</script>
 </body>
 </html>
