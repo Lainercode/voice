@@ -347,23 +347,47 @@ let mouthInterval = null;
 let mouthResetTimer = null;
 let blinkTimer = null;
 let syncPollTimer = null;
+let speakEndGraceTimer = null;
 let isAvatarSpeaking = false;
 let speechEpoch = 0;
 let lastAvatarEventTs = 0;
+let lastSeenSignalSignature = '';
 let obsForceMouth = false;
 
 function handleAvatarSignal(data) {
-  if (!data || !data.type || !data.ts) return;
-  if (data.ts <= lastAvatarEventTs) return;
-  lastAvatarEventTs = data.ts;
+  if (!data || !data.type) return;
+  const ts = Number(data.ts) || 0;
+  const sig = `${data.type}|${ts}|${data.text || ''}`;
 
   if (data.type === 'speak_start') {
+    clearTimeout(speakEndGraceTimer);
+    speakEndGraceTimer = null;
+    lastAvatarEventTs = Math.max(lastAvatarEventTs, ts);
+    lastSeenSignalSignature = sig;
     startAvatarSpeech(data.text || '', true);
-  } else if (data.type === 'speak_boundary') {
+    return;
+  }
+
+  if (data.type === 'speak_boundary') {
+    clearTimeout(speakEndGraceTimer);
+    speakEndGraceTimer = null;
+    lastAvatarEventTs = Math.max(lastAvatarEventTs, ts);
+    lastSeenSignalSignature = sig;
     if (!isAvatarSpeaking) startAvatarSpeech(data.text || '', true);
     pulseAvatarMouth(1.0);
-  } else if (data.type === 'speak_end') {
-    if (!obsForceMouth) stopAvatarSpeech(true);
+    return;
+  }
+
+  if (data.type === 'speak_end') {
+    if (ts < lastAvatarEventTs) return;
+    lastAvatarEventTs = ts;
+    lastSeenSignalSignature = sig;
+    clearTimeout(speakEndGraceTimer);
+    // Небольшая задержка, чтобы не гасить рот на стыке фраз в OBS
+    speakEndGraceTimer = setTimeout(() => {
+      speakEndGraceTimer = null;
+      if (!obsForceMouth) stopAvatarSpeech(true);
+    }, 320);
   }
 }
 
@@ -385,6 +409,7 @@ window.addEventListener('storage', ev => {
 function broadcastAvatar(type, text = '') {
   const payload = { type, text, ts: Date.now() };
   lastAvatarEventTs = payload.ts;
+  lastSeenSignalSignature = `${type}|${payload.ts}|${text}`;
   try { avatarChannel?.postMessage(payload); } catch (_) {}
   try { localStorage.setItem(AVATAR_CHANNEL_KEY, JSON.stringify(payload)); } catch (_) {}
   try { localStorage.setItem(AVATAR_STATE_KEY, JSON.stringify(payload)); } catch (_) {}
@@ -449,6 +474,8 @@ function ensureMouthLoop(text = '') {
 }
 
 function startAvatarSpeech(text = '', externalSync = false) {
+  clearTimeout(speakEndGraceTimer);
+  speakEndGraceTimer = null;
   clearTimeout(mouthResetTimer);
   mouthResetTimer = null;
 
@@ -462,6 +489,8 @@ function startAvatarSpeech(text = '', externalSync = false) {
 
 function stopAvatarSpeech(externalSync = false) {
   isAvatarSpeaking = false;
+  clearTimeout(speakEndGraceTimer);
+  speakEndGraceTimer = null;
   clearTimeout(mouthResetTimer);
   mouthResetTimer = null;
   if (!obsForceMouth) {
@@ -503,14 +532,21 @@ $('obsPulseMouthBtn')?.addEventListener('click', () => {
   }, 650);
 });
 
-// Опрос локального состояния и страховка для CEF OBS при любом выбранном движке
+// Мягкий подхват состояния речи в OBS (включая свежесть сигнала, чтобы рот реагировал с задержкой ~0.5–1с)
 syncPollTimer = setInterval(() => {
   try {
-    const raw = localStorage.getItem(AVATAR_STATE_KEY);
+    const raw = localStorage.getItem(AVATAR_STATE_KEY) || localStorage.getItem(AVATAR_CHANNEL_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.ts > lastAvatarEventTs) {
-        handleAvatarSignal(parsed);
+      if (parsed && parsed.type) {
+        const ts = Number(parsed.ts) || 0;
+        const sig = `${parsed.type}|${ts}|${parsed.text || ''}`;
+        const ageMs = Date.now() - ts;
+        if (sig !== lastSeenSignalSignature && ts >= lastAvatarEventTs - 500) {
+          handleAvatarSignal(parsed);
+        } else if (parsed.type === 'speak_start' && ageMs >= 0 && ageMs < 25000 && !isAvatarSpeaking && !speakEndGraceTimer) {
+          startAvatarSpeech(parsed.text || '', true);
+        }
       }
     }
   } catch (_) {}
@@ -518,7 +554,7 @@ syncPollTimer = setInterval(() => {
   if (document.body.classList.contains('avatar-only') && (isAvatarSpeaking || obsForceMouth)) {
     ensureMouthLoop('obs');
   }
-}, 250);
+}, 300);
 
 function scheduleBlink() {
   clearTimeout(blinkTimer);
@@ -1010,7 +1046,6 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
 function speak(text) {
   const myEpoch = ++speechEpoch;
   if (!$('ttsEnabled').checked) {
-    // Даже при выключенной озвучке держим анимацию рта и сигнал синхронизации
     return waitSilentAvatar(text, myEpoch);
   }
   const engine = $('ttsEngine').value;
