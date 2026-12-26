@@ -664,7 +664,14 @@ function waitSilentAvatar(text, epoch) {
 }
 
 async function tryAudioUrl(url, text, epoch) {
-  const res = await fetch(url, { cache: 'no-store' });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  let res;
+  try {
+    res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const blob = await res.blob();
   if (!blob.size || (blob.type && !blob.type.startsWith('audio'))) {
@@ -705,7 +712,6 @@ async function tryAudioUrl(url, text, epoch) {
       reject(new Error('Ошибка декодирования'));
     };
 
-    startAvatarSpeech(text);
     audio.play().catch(err => {
       cleanup();
       reject(err);
@@ -743,6 +749,12 @@ async function speakViaGoogleTts(text, epoch) {
     } catch (_) {}
   }
 
+  if (epoch === speechEpoch && 'speechSynthesis' in window) {
+    addLog('sys', 'Google TTS не прошёл, пробую локальный speechSynthesis.');
+    await speakViaSpeechSynthesis(cleanText, epoch, 1, true);
+    return;
+  }
+
   addLog('sys', 'Google TTS не прошёл (сеть/CORS), синхронизирую рот без писка.');
   await waitSilentAvatar(cleanText, epoch);
 }
@@ -775,14 +787,13 @@ async function speakViaStreamElements(text, epoch) {
   await speakViaGoogleTts(text, epoch);
 }
 
-function speakViaSpeechSynthesis(text, epoch) {
+function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false) {
   return new Promise(resolve => {
     if (!('speechSynthesis' in window)) {
-      resolve(waitSilentAvatar(text, epoch));
+      resolve(skipFallback ? waitSilentAvatar(text, epoch) : Promise.resolve());
       return;
     }
     if (!voicesReady) loadVoices();
-    speechSynthesis.cancel();
 
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'ru-RU';
@@ -798,44 +809,86 @@ function speakViaSpeechSynthesis(text, epoch) {
     utter.rate = Math.min(2.0, Math.max(0.1, rate));
     utter.pitch = Math.min(2.0, Math.max(0.0, pitch));
 
-    const chosen = speechSynthesis.getVoices().find(v => v.name === $('voiceSelect').value);
+    const voices = speechSynthesis.getVoices();
+    const chosen = voices.find(v => v.name === $('voiceSelect').value);
     if (chosen) utter.voice = chosen;
 
     let finished = false;
-    const estimatedMs = Math.min(25000, Math.max(1500, (text.length * 75) / Math.max(0.5, utter.rate)));
+    let started = false;
+    const estimatedMs = Math.min(25000, Math.max(1800, (text.length * 80) / Math.max(0.5, utter.rate)));
 
-    const done = () => {
+    const finish = (ok, reason = '') => {
       if (finished) return;
       finished = true;
       clearTimeout(fallbackTimer);
-      if (epoch === speechEpoch) stopAvatarSpeech(false);
+      clearTimeout(noStartTimer);
+
+      if (epoch !== speechEpoch) {
+        resolve();
+        return;
+      }
+
+      if (!ok && attempt < 2) {
+        setTimeout(() => {
+          if (epoch !== speechEpoch) return resolve();
+          resolve(speakViaSpeechSynthesis(text, epoch, attempt + 1, skipFallback));
+        }, 220);
+        return;
+      }
+
+      if (!ok) {
+        addLog('sys', `Голос не прозвучал (${reason || 'сбой синтеза'}), держу рот по таймеру.`);
+        resolve(waitSilentAvatar(text, epoch));
+        return;
+      }
+
+      stopAvatarSpeech(false);
       resolve();
     };
 
+    const noStartTimer = setTimeout(() => {
+      if (!started) finish(false, 'не стартанул');
+    }, 1800);
+
     const fallbackTimer = setTimeout(() => {
-      if (!finished) done();
-    }, estimatedMs + 2500);
+      finish(true);
+    }, estimatedMs + 3200);
 
     utter.onstart = () => {
-      if (epoch !== speechEpoch) return;
+      if (epoch !== speechEpoch) return finish(true);
+      started = true;
+      clearTimeout(noStartTimer);
       startAvatarSpeech(text);
     };
     utter.onboundary = () => {
       if (epoch !== speechEpoch) return;
+      started = true;
+      clearTimeout(noStartTimer);
       if (!isAvatarSpeaking) startAvatarSpeech(text);
       pulseAvatarMouth(1.0);
       broadcastAvatar('speak_boundary', text);
     };
-    utter.onend = done;
-    utter.onerror = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(fallbackTimer);
-      resolve(waitSilentAvatar(text, epoch));
+    utter.onend = () => finish(true);
+    utter.onerror = ev => finish(false, ev?.error || 'onerror');
+
+    const launch = () => {
+      if (epoch !== speechEpoch || finished) return resolve();
+      try {
+        if (speechSynthesis.paused) speechSynthesis.resume();
+        speechSynthesis.speak(utter);
+      } catch (err) {
+        finish(false, err?.message || 'exception');
+      }
     };
 
-    speechSynthesis.speak(utter);
-    startAvatarSpeech(text);
+    // Небольшой разогрев, чтобы движок не проглатывал первые слова
+    const needsWarmup = speechSynthesis.speaking || speechSynthesis.pending;
+    if (needsWarmup) {
+      try { speechSynthesis.cancel(); } catch (_) {}
+      setTimeout(launch, 160);
+    } else {
+      setTimeout(launch, 60);
+    }
   });
 }
 
@@ -862,7 +915,9 @@ $('stopSpeakBtn').onclick = () => {
   speechEpoch++;
   queue.length = 0;
   stopCurrentAudio();
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if ('speechSynthesis' in window) {
+    try { speechSynthesis.cancel(); } catch (_) {}
+  }
   stopAvatarSpeech(false);
   addLog('sys', 'Озвучка остановлена, очередь очищена.');
 };
