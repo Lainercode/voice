@@ -119,6 +119,34 @@
     100% { transform: translateY(-6px) rotate(1.5deg) scale(1.03); }
   }
 
+  .obs-mouth-bar {
+    position: fixed;
+    left: 8px;
+    bottom: 8px;
+    z-index: 50;
+    display: none;
+    gap: 6px;
+    opacity: 0.25;
+    transition: opacity 150ms ease;
+  }
+  body.avatar-only:hover .obs-mouth-bar {
+    opacity: 1;
+  }
+  body.avatar-only .obs-mouth-bar {
+    display: flex;
+  }
+  .obs-mouth-bar button {
+    padding: 5px 9px;
+    font-size: 11px;
+    border-radius: 5px;
+    background: rgba(24, 24, 27, 0.85);
+    border: 1px solid #3a3a40;
+  }
+  .obs-mouth-bar button.active {
+    background: #9147ff;
+    border-color: #c084fc;
+  }
+
   html.avatar-only, body.avatar-only {
     background: transparent !important;
     padding: 0 !important;
@@ -271,6 +299,11 @@
   </div>
 </div>
 
+<div class="obs-mouth-bar" id="obsMouthBar" title="Управление ртом в OBS (через Взаимодействовать)">
+  <button type="button" id="obsAutoMouthBtn">Рот: авто</button>
+  <button type="button" id="obsPulseMouthBtn">Пульс</button>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 
@@ -292,6 +325,9 @@ let isBusy = false;
 let voicesReady = false;
 let currentAudio = null;
 
+const urlParams = new URLSearchParams(window.location.search);
+const isAvatarUrlMode = urlParams.get('mode') === 'avatar' || window.location.hash === '#avatar';
+
 function setAvatarOnly(enabled) {
   document.documentElement.classList.toggle('avatar-only', enabled);
   document.body.classList.toggle('avatar-only', enabled);
@@ -299,19 +335,22 @@ function setAvatarOnly(enabled) {
 
 $('hideUiBtn').onclick = () => setAvatarOnly(true);
 $('avatarWrap').onclick = () => {
-  if (document.body.classList.contains('avatar-only')) {
+  if (document.body.classList.contains('avatar-only') && !isAvatarUrlMode) {
     setAvatarOnly(false);
   }
 };
 
 const AVATAR_CHANNEL_KEY = 'twitch_ai_avatar_sync_v1';
+const AVATAR_STATE_KEY = 'twitch_ai_avatar_state_v1';
 let avatarChannel = null;
 let mouthInterval = null;
 let mouthResetTimer = null;
 let blinkTimer = null;
+let syncPollTimer = null;
 let isAvatarSpeaking = false;
 let speechEpoch = 0;
 let lastAvatarEventTs = 0;
+let obsForceMouth = false;
 
 function handleAvatarSignal(data) {
   if (!data || !data.type || !data.ts) return;
@@ -321,9 +360,10 @@ function handleAvatarSignal(data) {
   if (data.type === 'speak_start') {
     startAvatarSpeech(data.text || '', true);
   } else if (data.type === 'speak_boundary') {
-    if (isAvatarSpeaking) pulseAvatarMouth(1.0);
+    if (!isAvatarSpeaking) startAvatarSpeech(data.text || '', true);
+    pulseAvatarMouth(1.0);
   } else if (data.type === 'speak_end') {
-    stopAvatarSpeech(true);
+    if (!obsForceMouth) stopAvatarSpeech(true);
   }
 }
 
@@ -335,9 +375,10 @@ try {
 } catch (_) {}
 
 window.addEventListener('storage', ev => {
-  if (ev.key !== AVATAR_CHANNEL_KEY || !ev.newValue) return;
+  const raw = (ev.key === AVATAR_CHANNEL_KEY || ev.key === AVATAR_STATE_KEY) ? ev.newValue : null;
+  if (!raw) return;
   try {
-    handleAvatarSignal(JSON.parse(ev.newValue));
+    handleAvatarSignal(JSON.parse(raw));
   } catch (_) {}
 });
 
@@ -346,6 +387,7 @@ function broadcastAvatar(type, text = '') {
   lastAvatarEventTs = payload.ts;
   try { avatarChannel?.postMessage(payload); } catch (_) {}
   try { localStorage.setItem(AVATAR_CHANNEL_KEY, JSON.stringify(payload)); } catch (_) {}
+  try { localStorage.setItem(AVATAR_STATE_KEY, JSON.stringify(payload)); } catch (_) {}
 }
 
 function setMouthOpenness(level) {
@@ -354,7 +396,8 @@ function setMouthOpenness(level) {
   const tongue = $('mouthTongue');
   if (!closed || !open || !tongue) return;
 
-  const clamped = isAvatarSpeaking ? Math.max(0, Math.min(1, level)) : 0;
+  const active = isAvatarSpeaking || obsForceMouth;
+  const clamped = active ? Math.max(0, Math.min(1, level)) : 0;
 
   if (clamped < 0.08) {
     closed.style.opacity = '1';
@@ -381,48 +424,101 @@ function setMouthOpenness(level) {
 }
 
 function pulseAvatarMouth(boost = 1) {
-  if (!isAvatarSpeaking) return;
+  if (!isAvatarSpeaking && !obsForceMouth) return;
   const target = (0.35 + Math.random() * 0.65) * boost;
   setMouthOpenness(target);
   clearTimeout(mouthResetTimer);
   mouthResetTimer = setTimeout(() => {
-    if (isAvatarSpeaking) setMouthOpenness(0.14);
+    if (isAvatarSpeaking || obsForceMouth) setMouthOpenness(0.14);
   }, 115);
 }
 
-function startAvatarSpeech(text = '', externalSync = false) {
-  clearInterval(mouthInterval);
-  clearTimeout(mouthResetTimer);
-  mouthInterval = null;
-  mouthResetTimer = null;
-
-  isAvatarSpeaking = true;
-  $('avatarWrap')?.classList.add('speaking');
-  if (!externalSync) broadcastAvatar('speak_start', text);
-
+function ensureMouthLoop(text = '') {
+  if (mouthInterval) return;
   const words = Math.max(1, (text || '').trim().split(/\s+/).length);
   const cadenceMs = words > 18 ? 135 : 155;
-  pulseAvatarMouth(1);
-
   mouthInterval = setInterval(() => {
-    if (!isAvatarSpeaking) {
-      stopAvatarSpeech(true);
+    if (!isAvatarSpeaking && !obsForceMouth) {
+      clearInterval(mouthInterval);
+      mouthInterval = null;
+      setMouthOpenness(0);
       return;
     }
     setMouthOpenness(0.18 + Math.random() * 0.82);
   }, cadenceMs);
 }
 
+function startAvatarSpeech(text = '', externalSync = false) {
+  clearTimeout(mouthResetTimer);
+  mouthResetTimer = null;
+
+  isAvatarSpeaking = true;
+  $('avatarWrap')?.classList.add('speaking');
+  if (!externalSync) broadcastAvatar('speak_start', text);
+
+  pulseAvatarMouth(1);
+  ensureMouthLoop(text);
+}
+
 function stopAvatarSpeech(externalSync = false) {
   isAvatarSpeaking = false;
-  clearInterval(mouthInterval);
   clearTimeout(mouthResetTimer);
-  mouthInterval = null;
   mouthResetTimer = null;
-  setMouthOpenness(0);
-  $('avatarWrap')?.classList.remove('speaking');
+  if (!obsForceMouth) {
+    clearInterval(mouthInterval);
+    mouthInterval = null;
+    setMouthOpenness(0);
+    $('avatarWrap')?.classList.remove('speaking');
+  }
   if (!externalSync) broadcastAvatar('speak_end');
 }
+
+function syncObsMouthUi() {
+  const btn = $('obsAutoMouthBtn');
+  if (!btn) return;
+  btn.classList.toggle('active', obsForceMouth);
+  btn.textContent = obsForceMouth ? 'Рот: вкл' : 'Рот: авто';
+}
+
+$('obsAutoMouthBtn')?.addEventListener('click', () => {
+  obsForceMouth = !obsForceMouth;
+  if (obsForceMouth) {
+    $('avatarWrap')?.classList.add('speaking');
+    pulseAvatarMouth(1);
+    ensureMouthLoop('obs');
+  } else if (!isAvatarSpeaking) {
+    stopAvatarSpeech(true);
+  }
+  syncObsMouthUi();
+});
+
+$('obsPulseMouthBtn')?.addEventListener('click', () => {
+  $('avatarWrap')?.classList.add('speaking');
+  const prev = isAvatarSpeaking;
+  isAvatarSpeaking = true;
+  pulseAvatarMouth(1.1);
+  ensureMouthLoop('pulse');
+  setTimeout(() => {
+    if (!prev && !obsForceMouth) stopAvatarSpeech(true);
+  }, 650);
+});
+
+// Опрос локального состояния и страховка для CEF OBS при любом выбранном движке
+syncPollTimer = setInterval(() => {
+  try {
+    const raw = localStorage.getItem(AVATAR_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.ts > lastAvatarEventTs) {
+        handleAvatarSignal(parsed);
+      }
+    }
+  } catch (_) {}
+
+  if (document.body.classList.contains('avatar-only') && (isAvatarSpeaking || obsForceMouth)) {
+    ensureMouthLoop('obs');
+  }
+}, 250);
 
 function scheduleBlink() {
   clearTimeout(blinkTimer);
@@ -536,7 +632,15 @@ function loadSettings() {
   if (savedEnabled !== null) $('ttsEnabled').checked = savedEnabled === '1';
   if (savedAuto !== null) $('autoConnect').checked = savedAuto === '1';
 
-  if (savedKey) addLog('sys', 'Сохранённый API ключ и настройки загружены из браузера.');
+  if (isAvatarUrlMode) {
+    setAvatarOnly(true);
+    $('ttsEnabled').checked = false;
+    $('autoConnect').checked = false;
+  }
+
+  if (savedKey && !isAvatarUrlMode) {
+    addLog('sys', 'Сохранённый API ключ и настройки загружены из браузера.');
+  }
 }
 
 function matchesTrigger(message) {
@@ -854,7 +958,6 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       }
     }, 3500);
 
-    // Не обрываем длинную фразу, пока движок реально говорит или держит очередь
     const fallbackTimer = setTimeout(() => {
       watchTimer = setInterval(() => {
         if (epoch !== speechEpoch) {
@@ -907,8 +1010,8 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
 function speak(text) {
   const myEpoch = ++speechEpoch;
   if (!$('ttsEnabled').checked) {
-    stopAvatarSpeech(false);
-    return Promise.resolve();
+    // Даже при выключенной озвучке держим анимацию рта и сигнал синхронизации
+    return waitSilentAvatar(text, myEpoch);
   }
   const engine = $('ttsEngine').value;
   if (engine === 'streamelements') {
@@ -1112,8 +1215,9 @@ function connectTwitch() {
 $('connectBtn').onclick = connectTwitch;
 
 loadSettings();
+syncObsMouthUi();
 stopAvatarSpeech(true);
-if ($('autoConnect').checked) {
+if ($('autoConnect').checked && !isAvatarUrlMode) {
   connectTwitch();
 }
 </script>
