@@ -85,7 +85,7 @@
     gap: 8px;
     font-size: 13px;
   }
-  .msg { padding: 6px 8px; border-radius: 6px; background: #1f1f23; }
+  .msg { padding: 6px 8px; border-radius: 6px; background: #1f1f23; overflow-wrap: anywhere; }
   .msg.bot { background: #261b3d; border-left: 3px solid #9147ff; }
   .msg.sys { background: transparent; color: #8a8a93; font-size: 12px; padding: 2px 4px; }
   .msg .meta { font-size: 11px; color: #adadb8; margin-bottom: 2px; }
@@ -653,7 +653,7 @@ function stopCurrentAudio() {
 
 function waitSilentAvatar(text, epoch) {
   const cleanText = (text || '').trim();
-  const approxMs = Math.min(12000, Math.max(1800, cleanText.length * 70));
+  const approxMs = Math.min(18000, Math.max(2200, cleanText.length * 85));
   startAvatarSpeech(cleanText);
   return new Promise(resolve => {
     setTimeout(() => {
@@ -815,13 +815,15 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
 
     let finished = false;
     let started = false;
-    const estimatedMs = Math.min(25000, Math.max(1800, (text.length * 80) / Math.max(0.5, utter.rate)));
+    let watchTimer = null;
+    const estimatedMs = Math.min(60000, Math.max(4000, (text.length * 140) / Math.max(0.5, utter.rate)));
 
     const finish = (ok, reason = '') => {
       if (finished) return;
       finished = true;
       clearTimeout(fallbackTimer);
       clearTimeout(noStartTimer);
+      clearInterval(watchTimer);
 
       if (epoch !== speechEpoch) {
         resolve();
@@ -832,7 +834,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
         setTimeout(() => {
           if (epoch !== speechEpoch) return resolve();
           resolve(speakViaSpeechSynthesis(text, epoch, attempt + 1, skipFallback));
-        }, 220);
+        }, 260);
         return;
       }
 
@@ -847,12 +849,23 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
     };
 
     const noStartTimer = setTimeout(() => {
-      if (!started) finish(false, 'не стартанул');
-    }, 1800);
+      if (!started && !speechSynthesis.speaking && !speechSynthesis.pending) {
+        finish(false, 'не стартанул');
+      }
+    }, 3500);
 
+    // Не обрываем длинную фразу, пока движок реально говорит или держит очередь
     const fallbackTimer = setTimeout(() => {
-      finish(true);
-    }, estimatedMs + 3200);
+      watchTimer = setInterval(() => {
+        if (epoch !== speechEpoch) {
+          finish(true);
+          return;
+        }
+        if (!speechSynthesis.speaking && !speechSynthesis.pending) {
+          finish(true);
+        }
+      }, 400);
+    }, estimatedMs + 6000);
 
     utter.onstart = () => {
       if (epoch !== speechEpoch) return finish(true);
@@ -881,13 +894,12 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       }
     };
 
-    // Небольшой разогрев, чтобы движок не проглатывал первые слова
     const needsWarmup = speechSynthesis.speaking || speechSynthesis.pending;
     if (needsWarmup) {
       try { speechSynthesis.cancel(); } catch (_) {}
-      setTimeout(launch, 160);
+      setTimeout(launch, 200);
     } else {
-      setTimeout(launch, 60);
+      setTimeout(launch, 80);
     }
   });
 }
@@ -999,7 +1011,7 @@ async function askGemini(user, message) {
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: `Зритель ${user} пишет: "${message}"` }] }],
-        generationConfig: { temperature: 0.9, maxOutputTokens: 120 }
+        generationConfig: { temperature: 0.9, maxOutputTokens: 220 }
       })
     });
 
