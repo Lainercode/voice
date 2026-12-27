@@ -338,10 +338,8 @@ const FEMALE_HINTS = ['female', 'woman', 'irina', 'svetlana', 'elena', 'milena',
 const MALE_HINTS = ['male', 'man', 'dmitry', 'pavel', 'maxim', 'alexander', 'ivan', 'sergey', 'nikolay', 'boris', 'david', 'mark', 'daniel', 'arthur'];
 
 const memory = [];
-const chatQueue = [];
-const improvSpeechQueue = [];
+const speechQueue = []; // Общая очередь озвучки для чата и импровизации
 let ws = null;
-let isChatProcessing = false;
 let isSpeakingNow = false;
 let voicesReady = false;
 let currentAudio = null;
@@ -713,48 +711,32 @@ function matchesTrigger(message) {
   return triggers.some(t => msgLower.startsWith(t));
 }
 
-function enqueueChatMessage(user, message) {
-  chatQueue.push({ user, message });
-  if (isChatProcessing) {
-    addLog('sys', `В очереди чата (позиция ${chatQueue.length}): ${user}`);
-    return;
+// --- Общая очередь речи для чата и импровизации ---
+function enqueueSpeech(text, priority = false) {
+  if (!text) return;
+  if (priority) {
+    speechQueue.unshift(text);
+  } else {
+    speechQueue.push(text);
   }
-  processChatQueue();
+  drainSpeechQueue();
 }
 
-async function processChatQueue() {
-  if (isChatProcessing || !chatQueue.length) return;
-  isChatProcessing = true;
-
-  const { user, message } = chatQueue.shift();
-  try {
-    await askGemini(user, message, false);
-  } finally {
-    isChatProcessing = false;
-    if (chatQueue.length) {
-      processChatQueue();
-    } else {
-      flushImprovQueue();
-    }
-  }
-}
-
-function flushImprovQueue() {
-  if (isSpeakingNow || isChatProcessing || chatQueue.length > 0 || !improvSpeechQueue.length) return;
-  const nextText = improvSpeechQueue.shift();
+function drainSpeechQueue() {
+  if (isSpeakingNow || !speechQueue.length) return;
+  const nextText = speechQueue.shift();
   speak(nextText);
 }
 
-function deliverReply(text, isImprov) {
-  if (!isImprov) {
-    // Ответы на сообщения чата идут строго по своей очереди между собой
-    return speak(text);
-  }
-  if (isSpeakingNow || isChatProcessing || chatQueue.length > 0 || improvSpeechQueue.length > 0) {
-    improvSpeechQueue.push(text);
-    return Promise.resolve();
-  }
-  return speak(text);
+// --- Отдельная функция импровизации со своим таймером ---
+async function runImprovTurn() {
+  if (($('improvInterval')?.value || 'free') === 'off') return;
+  const movie = $('currentMovie')?.value.trim();
+  const promptMsg = movie
+    ? `Сам начни короткую живую реплику-импровизацию про фильм "${movie}" или атмосферу просмотра, без заготовленных фраз.`
+    : `Сам начни короткую вольную импровизацию на стриме — мысль, наблюдение или вопрос в пустоту без шаблонов.`;
+  const reply = await requestGeminiReply('Эфир', promptMsg);
+  if (reply) enqueueSpeech(reply, false);
 }
 
 function scheduleImprov() {
@@ -771,14 +753,15 @@ function scheduleImprov() {
   const delayMs = (minSec + jitter * (maxSec - minSec)) * 1000;
 
   improvTimer = setTimeout(() => {
-    if (($('improvInterval')?.value || 'free') === 'off') return;
-    const movie = $('currentMovie')?.value.trim();
-    const promptMsg = movie
-      ? `Сам начни короткую живую реплику-импровизацию про фильм "${movie}" или атмосферу просмотра, без заготовленных фраз.`
-      : `Сам начни короткую вольную импровизацию на стриме — мысль, наблюдение или вопрос в пустоту без шаблонов.`;
-    askGemini('Эфир', promptMsg, true);
+    runImprovTurn();
     scheduleImprov();
   }, delayMs);
+}
+
+// --- Отдельная функция обработки сообщений чата/теста ---
+async function handleChatMessage(user, message) {
+  const reply = await requestGeminiReply(user, message);
+  if (reply) enqueueSpeech(reply, true);
 }
 
 $('saveKeyBtn').onclick = () => {
@@ -814,7 +797,6 @@ $('improvInterval').addEventListener('change', () => {
   savePrefs();
   scheduleImprov();
   if ($('improvInterval').value === 'off') {
-    improvSpeechQueue.length = 0;
     addLog('sys', 'Импровизация выключена: бот отвечает только на сообщения.');
   }
 });
@@ -1075,7 +1057,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
         setTimeout(() => {
           if (epoch !== speechEpoch) return resolve();
           resolve(speakViaSpeechSynthesis(text, epoch, attempt + 1, skipFallback));
-        }, 160);
+        }, 120);
         return;
       }
 
@@ -1093,7 +1075,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       if (!started && !speechSynthesis.speaking && !speechSynthesis.pending) {
         finish(false, 'не стартанул');
       }
-    }, 2400);
+    }, 2200);
 
     const fallbackTimer = setTimeout(() => {
       watchTimer = setInterval(() => {
@@ -1104,7 +1086,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
         if (!speechSynthesis.speaking && !speechSynthesis.pending) {
           finish(true);
         }
-      }, 400);
+      }, 350);
     }, estimatedMs + 6000);
 
     utter.onstart = () => {
@@ -1137,7 +1119,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
     const needsWarmup = speechSynthesis.speaking || speechSynthesis.pending;
     if (needsWarmup) {
       try { speechSynthesis.cancel(); } catch (_) {}
-      setTimeout(launch, 80);
+      setTimeout(launch, 40);
     } else {
       launch();
     }
@@ -1164,28 +1146,24 @@ async function speak(text) {
   } finally {
     if (myEpoch === speechEpoch) {
       isSpeakingNow = false;
-      if (!isChatProcessing && chatQueue.length === 0) {
-        flushImprovQueue();
-      }
+      drainSpeechQueue();
     }
   }
 }
 
 $('testVoiceBtn').onclick = () => {
-  speak('Проверка голоса, скорости и тембра для стрима.');
+  enqueueSpeech('Проверка голоса, скорости и тембра для стрима.', true);
 };
 $('stopSpeakBtn').onclick = () => {
   speechEpoch++;
-  chatQueue.length = 0;
-  improvSpeechQueue.length = 0;
-  isChatProcessing = false;
+  speechQueue.length = 0;
   isSpeakingNow = false;
   stopCurrentAudio();
   if ('speechSynthesis' in window) {
     try { speechSynthesis.cancel(); } catch (_) {}
   }
   stopAvatarSpeech(false);
-  addLog('sys', 'Озвучка остановлена, очереди чата и импровизации очищены.');
+  addLog('sys', 'Озвучка остановлена, общая очередь очищена.');
 };
 $('clearLogBtn').onclick = () => { $('log').innerHTML = ''; };
 
@@ -1206,11 +1184,11 @@ function addLog(type, text, meta = '') {
   log.scrollTop = log.scrollHeight;
 }
 
-async function askGemini(user, message, isImprov = false) {
+async function requestGeminiReply(user, message) {
   const apiKey = $('apiKey').value.trim() || localStorage.getItem('gemini_api_key');
   if (!apiKey) {
     addLog('sys', 'Ошибка: сначала вставь и сохрани Gemini API ключ.');
-    return;
+    return '';
   }
 
   const model = getActiveModel();
@@ -1255,9 +1233,10 @@ async function askGemini(user, message, isImprov = false) {
     if (memory.length > 5) memory.shift();
 
     addLog('bot', reply, `Бот (${model}) • настроение: ${mood.slice(0, 34)}...`);
-    await deliverReply(reply, isImprov);
+    return reply;
   } catch (err) {
     addLog('sys', `Ошибка Gemini: ${err.message}`);
+    return '';
   }
 }
 
@@ -1270,7 +1249,7 @@ function sendTest() {
     addLog('sys', 'Пропущено: сообщение не начинается с заданного триггера.');
     return;
   }
-  enqueueChatMessage('Тестер', text);
+  handleChatMessage('Тестер', text);
 }
 $('testSendBtn').onclick = sendTest;
 $('testInput').addEventListener('keydown', e => {
@@ -1328,7 +1307,7 @@ function connectTwitch() {
       addLog('', message, `Twitch • ${user}`);
 
       if (!matchesTrigger(message)) continue;
-      enqueueChatMessage(user, message);
+      handleChatMessage(user, message);
     }
   };
 
