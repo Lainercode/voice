@@ -243,6 +243,19 @@
       <input type="text" id="customTtsUrl" placeholder="Свой TTS URL (опционально, с {text} и {voice})">
     </div>
     <div class="row">
+      <select id="improvInterval" title="Интервал вольной импровизации">
+        <option value="free" selected>Импровизация: вольный интервал (по умолчанию)</option>
+        <option value="2-4">Каждые 2–4 минуты</option>
+        <option value="3-5">Каждые 3–5 минут</option>
+        <option value="5-10">Каждые 5–10 минут</option>
+        <option value="10-15">Каждые 10–15 минут</option>
+        <option value="off">Выключено (только ответы на сообщения)</option>
+      </select>
+      <label class="checkbox-label">
+        <input type="checkbox" id="improvOnlyQuiet"> Только в тишине чата
+      </label>
+    </div>
+    <div class="row">
       <label class="checkbox-label">
         <input type="checkbox" id="ttsEnabled" checked> Озвучивать ответы
       </label>
@@ -315,6 +328,15 @@ const MOODS = [
   "Сейчас ответь тепло и с иронией, поддержи разговор с чатом."
 ];
 
+const IMPROV_RANGES = {
+  off: null,
+  free: [150, 720], // вольный интервал: от 2.5 до 12 минут с непредсказуемым шагом
+  '2-4': [120, 240],
+  '3-5': [180, 300],
+  '5-10': [300, 600],
+  '10-15': [600, 900]
+};
+
 const FEMALE_HINTS = ['female', 'woman', 'irina', 'svetlana', 'elena', 'milena', 'katya', 'anna', 'maria', 'tatyana', 'google русский', 'yandex', 'zira', 'samantha', 'victoria', 'amelie'];
 const MALE_HINTS = ['male', 'man', 'dmitry', 'pavel', 'maxim', 'alexander', 'ivan', 'sergey', 'nikolay', 'boris', 'david', 'mark', 'daniel', 'arthur'];
 
@@ -324,6 +346,8 @@ let ws = null;
 let isBusy = false;
 let voicesReady = false;
 let currentAudio = null;
+let improvTimer = null;
+let lastChatAt = Date.now();
 
 const urlParams = new URLSearchParams(window.location.search);
 const isAvatarUrlMode = urlParams.get('mode') === 'avatar' || window.location.hash === '#avatar';
@@ -383,7 +407,6 @@ function handleAvatarSignal(data) {
     lastAvatarEventTs = ts;
     lastSeenSignalSignature = sig;
     clearTimeout(speakEndGraceTimer);
-    // Небольшая задержка, чтобы не гасить рот на стыке фраз в OBS
     speakEndGraceTimer = setTimeout(() => {
       speakEndGraceTimer = null;
       if (!obsForceMouth) stopAvatarSpeech(true);
@@ -532,7 +555,6 @@ $('obsPulseMouthBtn')?.addEventListener('click', () => {
   }, 650);
 });
 
-// Мягкий подхват состояния речи в OBS (включая свежесть сигнала, чтобы рот реагировал с задержкой ~0.5–1с)
 syncPollTimer = setInterval(() => {
   try {
     const raw = localStorage.getItem(AVATAR_STATE_KEY) || localStorage.getItem(AVATAR_CHANNEL_KEY);
@@ -612,6 +634,8 @@ function savePrefs() {
   localStorage.setItem('twitch_channel', $('channel').value.trim() || 'strmtvch');
   localStorage.setItem('current_movie', $('currentMovie').value.trim());
   localStorage.setItem('chat_trigger', $('triggerInput').value);
+  localStorage.setItem('improv_interval', $('improvInterval').value);
+  localStorage.setItem('improv_only_quiet', $('improvOnlyQuiet').checked ? '1' : '0');
   localStorage.setItem('tts_custom_url', $('customTtsUrl').value.trim());
   localStorage.setItem('tts_engine', $('ttsEngine').value);
   localStorage.setItem('tts_stream_voice', $('streamVoiceSelect').value);
@@ -630,6 +654,8 @@ function loadSettings() {
   const savedChannel = localStorage.getItem('twitch_channel') || 'strmtvch';
   const savedMovie = localStorage.getItem('current_movie') || '';
   const savedTrigger = localStorage.getItem('chat_trigger') || '';
+  const savedImprov = localStorage.getItem('improv_interval') || 'free';
+  const savedOnlyQuiet = localStorage.getItem('improv_only_quiet');
   const savedCustomUrl = localStorage.getItem('tts_custom_url') || '';
   const savedModel = localStorage.getItem('gemini_model') || 'gemini-3.5-flash-lite';
   const savedEngine = localStorage.getItem('tts_engine') || 'google';
@@ -646,6 +672,10 @@ function loadSettings() {
   $('channel').value = savedChannel;
   $('currentMovie').value = savedMovie;
   $('triggerInput').value = savedTrigger;
+  if ([...$('improvInterval').options].some(o => o.value === savedImprov)) {
+    $('improvInterval').value = savedImprov;
+  }
+  if (savedOnlyQuiet !== null) $('improvOnlyQuiet').checked = savedOnlyQuiet === '1';
   $('customTtsUrl').value = savedCustomUrl;
   syncModelUI(savedModel);
 
@@ -688,6 +718,35 @@ function matchesTrigger(message) {
   return triggers.some(t => msgLower.startsWith(t));
 }
 
+function scheduleImprov() {
+  clearTimeout(improvTimer);
+  improvTimer = null;
+  if (isAvatarUrlMode) return;
+
+  const mode = $('improvInterval')?.value || 'free';
+  const range = IMPROV_RANGES[mode];
+  if (!range) return;
+
+  const [minSec, maxSec] = range;
+  const jitter = mode === 'free' ? Math.pow(Math.random(), 1.35) : Math.random();
+  const delayMs = (minSec + jitter * (maxSec - minSec)) * 1000;
+
+  improvTimer = setTimeout(() => {
+    if (($('improvInterval')?.value || 'free') === 'off') return;
+    const onlyQuiet = $('improvOnlyQuiet')?.checked;
+    const quietEnough = !onlyQuiet || (Date.now() - lastChatAt) >= minSec * 1000;
+
+    if (!isBusy && queue.length === 0 && quietEnough && !isAvatarSpeaking) {
+      const movie = $('currentMovie')?.value.trim();
+      const promptMsg = movie
+        ? `Сам начни короткую живую реплику-импровизацию про фильм "${movie}" или атмосферу просмотра, без заготовленных фраз.`
+        : `Сам начни короткую вольную импровизацию на стриме — мысль, наблюдение или вопрос в пустоту без шаблонов.`;
+      enqueueMessage('Эфир', promptMsg);
+    }
+    scheduleImprov();
+  }, delayMs);
+}
+
 $('saveKeyBtn').onclick = () => {
   savePrefs();
   const key = $('apiKey').value.trim();
@@ -717,6 +776,14 @@ $('channel').addEventListener('input', savePrefs);
 $('model').addEventListener('input', savePrefs);
 $('currentMovie').addEventListener('input', savePrefs);
 $('triggerInput').addEventListener('input', savePrefs);
+$('improvInterval').addEventListener('change', () => {
+  savePrefs();
+  scheduleImprov();
+  if ($('improvInterval').value === 'off') {
+    addLog('sys', 'Импровизация выключена: бот отвечает только на сообщения.');
+  }
+});
+$('improvOnlyQuiet').addEventListener('change', savePrefs);
 $('customTtsUrl').addEventListener('input', savePrefs);
 $('ttsEngine').addEventListener('change', savePrefs);
 $('streamVoiceSelect').addEventListener('change', savePrefs);
@@ -1172,6 +1239,7 @@ async function askGemini(user, message) {
 function sendTest() {
   const text = $('testInput').value.trim();
   if (!text) return;
+  lastChatAt = Date.now();
   $('testInput').value = '';
   addLog('', text, 'Тест (ты)');
   if (!matchesTrigger(text)) {
@@ -1232,6 +1300,7 @@ function connectTwitch() {
 
       const message = msgMatch[1].trim();
       const user = (userMatch && userMatch[1]) ? userMatch[1] : 'Зритель';
+      lastChatAt = Date.now();
 
       addLog('', message, `Twitch • ${user}`);
 
@@ -1252,6 +1321,7 @@ $('connectBtn').onclick = connectTwitch;
 loadSettings();
 syncObsMouthUi();
 stopAvatarSpeech(true);
+scheduleImprov();
 if ($('autoConnect').checked && !isAvatarUrlMode) {
   connectTwitch();
 }
