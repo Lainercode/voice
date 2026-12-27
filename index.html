@@ -257,9 +257,9 @@
         <input type="checkbox" id="ttsEnabled" checked> Озвучивать ответы
       </label>
       <select id="ttsEngine" title="Движок озвучки для OBS">
-        <option value="google" selected>Google TTS (аудио в OBS, без писка)</option>
+        <option value="speech" selected>Web Speech (локальный)</option>
+        <option value="google">Google TTS (аудио в OBS, без писка)</option>
         <option value="streamelements">OBS Audio TTS (StreamElements)</option>
-        <option value="speech">Web Speech (локальный — часто молчит в OBS)</option>
       </select>
       <select id="streamVoiceSelect" title="Голос StreamElements">
         <option value="Maxim" selected>Maxim (RU, мужской)</option>
@@ -338,7 +338,7 @@ const FEMALE_HINTS = ['female', 'woman', 'irina', 'svetlana', 'elena', 'milena',
 const MALE_HINTS = ['male', 'man', 'dmitry', 'pavel', 'maxim', 'alexander', 'ivan', 'sergey', 'nikolay', 'boris', 'david', 'mark', 'daniel', 'arthur'];
 
 const memory = [];
-const queue = []; // Единая честная FIFO-очередь для чата и импровизации
+const queue = [];
 let ws = null;
 let isBusy = false;
 let voicesReady = false;
@@ -652,7 +652,7 @@ function loadSettings() {
   const savedImprov = localStorage.getItem('improv_interval') || 'free';
   const savedCustomUrl = localStorage.getItem('tts_custom_url') || '';
   const savedModel = localStorage.getItem('gemini_model') || 'gemini-3.5-flash-lite';
-  const savedEngine = localStorage.getItem('tts_engine') || 'google';
+  const savedEngine = localStorage.getItem('tts_engine') || 'speech';
   const savedStreamVoice = localStorage.getItem('tts_stream_voice') || 'Maxim';
   const savedRate = parseFloat(localStorage.getItem('tts_rate') || '1.05');
   const savedPitch = parseFloat(localStorage.getItem('tts_pitch') || '1.00');
@@ -833,6 +833,61 @@ function waitSilentAvatar(text, epoch) {
   });
 }
 
+function splitSpeechChunks(text, maxLen = 220) {
+  const normalized = (text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxLen) return [normalized];
+
+  const parts = normalized.match(/[^.!?…]+[.!?…]?(\s+|$)/g) || [normalized];
+  const chunks = [];
+  let current = '';
+
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (part.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      const words = part.split(' ');
+      let line = '';
+      for (const w of words) {
+        const candidate = line ? `${line} ${w}` : w;
+        if (candidate.length > maxLen) {
+          if (line) chunks.push(line);
+          line = w;
+        } else {
+          line = candidate;
+        }
+      }
+      if (line) chunks.push(line);
+      continue;
+    }
+
+    const candidate = current ? `${current} ${part}` : part;
+    if (candidate.length > maxLen) {
+      chunks.push(current);
+      current = part;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+// Запятая даёт короткий разгон звуковому тракту без чтения точек вслух
+function padSpeechStart(text) {
+  const t = (text || '').trim();
+  if (!t) return '';
+  return `, ${t}`;
+}
+
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 async function tryAudioUrl(url, text, epoch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
@@ -889,13 +944,10 @@ async function tryAudioUrl(url, text, epoch) {
   });
 }
 
-async function speakViaGoogleTts(text, epoch) {
+async function speakViaGoogleTtsChunk(chunkText, epoch, isFirstChunk) {
   stopCurrentAudio();
-  const cleanText = (text || '').trim().slice(0, 200);
-  if (!cleanText) {
-    if (epoch === speechEpoch) stopAvatarSpeech(false);
-    return;
-  }
+  const cleanText = isFirstChunk ? padSpeechStart(chunkText) : chunkText;
+  if (!cleanText) return;
 
   const voice = encodeURIComponent($('streamVoiceSelect')?.value || 'Maxim');
   const encodedText = encodeURIComponent(cleanText);
@@ -914,25 +966,38 @@ async function speakViaGoogleTts(text, epoch) {
   for (const url of urls) {
     if (epoch !== speechEpoch) return;
     try {
-      await tryAudioUrl(url, cleanText, epoch);
+      await tryAudioUrl(url, chunkText, epoch);
       return;
     } catch (_) {}
   }
 
   if (epoch === speechEpoch && 'speechSynthesis' in window) {
-    addLog('sys', 'Google TTS не прошёл, пробую локальный speechSynthesis.');
-    await speakViaSpeechSynthesis(cleanText, epoch, 1, true);
+    if (isFirstChunk) addLog('sys', 'Google TTS не прошёл, пробую локальный speechSynthesis.');
+    await speakViaSpeechSynthesis(chunkText, epoch, 1, true);
     return;
   }
 
-  addLog('sys', 'Google TTS не прошёл (сеть/CORS), синхронизирую рот без писка.');
-  await waitSilentAvatar(cleanText, epoch);
+  if (isFirstChunk) addLog('sys', 'Google TTS не прошёл (сеть/CORS), синхронизирую рот без писка.');
+  await waitSilentAvatar(chunkText, epoch);
 }
 
-async function speakViaStreamElements(text, epoch) {
+async function speakViaGoogleTts(text, epoch) {
+  const chunks = splitSpeechChunks(text, 190);
+  if (!chunks.length) {
+    if (epoch === speechEpoch) stopAvatarSpeech(false);
+    return;
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    if (epoch !== speechEpoch) return;
+    await speakViaGoogleTtsChunk(chunks[i], epoch, i === 0);
+  }
+}
+
+async function speakViaStreamElementsChunk(chunkText, epoch, isFirstChunk) {
   stopCurrentAudio();
   const voice = encodeURIComponent($('streamVoiceSelect')?.value || 'Maxim');
-  const encodedText = encodeURIComponent(text);
+  const preparedText = isFirstChunk ? padSpeechStart(chunkText) : chunkText;
+  const encodedText = encodeURIComponent(preparedText);
   const customTemplate = ($('customTtsUrl')?.value || '').trim();
 
   const urls = [];
@@ -948,24 +1013,37 @@ async function speakViaStreamElements(text, epoch) {
   for (const url of urls) {
     if (epoch !== speechEpoch) return;
     try {
-      await tryAudioUrl(url, text, epoch);
+      await tryAudioUrl(url, chunkText, epoch);
       return;
     } catch (_) {}
   }
 
-  addLog('sys', 'StreamElements TTS недоступен, пробую Google TTS.');
-  await speakViaGoogleTts(text, epoch);
+  if (isFirstChunk) addLog('sys', 'StreamElements TTS недоступен, пробую Google TTS.');
+  await speakViaGoogleTtsChunk(chunkText, epoch, isFirstChunk);
 }
 
-function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false) {
+async function speakViaStreamElements(text, epoch) {
+  const chunks = splitSpeechChunks(text, 220);
+  if (!chunks.length) {
+    if (epoch === speechEpoch) stopAvatarSpeech(false);
+    return;
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    if (epoch !== speechEpoch) return;
+    await speakViaStreamElementsChunk(chunks[i], epoch, i === 0);
+  }
+}
+
+function speakViaSpeechSynthesisChunk(chunkText, epoch, isFirstChunk, attempt = 1, skipFallback = false) {
   return new Promise(resolve => {
     if (!('speechSynthesis' in window)) {
-      resolve(skipFallback ? waitSilentAvatar(text, epoch) : Promise.resolve());
+      resolve(skipFallback ? waitSilentAvatar(chunkText, epoch) : Promise.resolve());
       return;
     }
     if (!voicesReady) loadVoices();
 
-    const utter = new SpeechSynthesisUtterance(text);
+    const spokenText = (isFirstChunk && attempt === 1) ? padSpeechStart(chunkText) : chunkText;
+    const utter = new SpeechSynthesisUtterance(spokenText);
     utter.lang = 'ru-RU';
 
     let rate = parseFloat($('rateRange').value);
@@ -986,7 +1064,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
     let finished = false;
     let started = false;
     let watchTimer = null;
-    const estimatedMs = Math.min(60000, Math.max(4000, (text.length * 140) / Math.max(0.5, utter.rate)));
+    const estimatedMs = Math.min(60000, Math.max(3500, (chunkText.length * 135) / Math.max(0.5, utter.rate)));
 
     const finish = (ok, reason = '') => {
       if (finished) return;
@@ -1003,18 +1081,19 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       if (!ok && attempt < 2) {
         setTimeout(() => {
           if (epoch !== speechEpoch) return resolve();
-          resolve(speakViaSpeechSynthesis(text, epoch, attempt + 1, skipFallback));
-        }, 260);
+          resolve(speakViaSpeechSynthesisChunk(chunkText, epoch, isFirstChunk, attempt + 1, skipFallback));
+        }, 180);
         return;
       }
 
       if (!ok) {
-        addLog('sys', `Голос не прозвучал (${reason || 'сбой синтеза'}), держу рот по таймеру.`);
-        resolve(waitSilentAvatar(text, epoch));
+        if (isFirstChunk) {
+          addLog('sys', `Web Speech не прозвучал (${reason || 'сбой синтеза'}), держу рот по таймеру.`);
+        }
+        resolve(waitSilentAvatar(chunkText, epoch));
         return;
       }
 
-      stopAvatarSpeech(false);
       resolve();
     };
 
@@ -1022,7 +1101,7 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       if (!started && !speechSynthesis.speaking && !speechSynthesis.pending) {
         finish(false, 'не стартанул');
       }
-    }, 3500);
+    }, 3200);
 
     const fallbackTimer = setTimeout(() => {
       watchTimer = setInterval(() => {
@@ -1033,22 +1112,22 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
         if (!speechSynthesis.speaking && !speechSynthesis.pending) {
           finish(true);
         }
-      }, 400);
-    }, estimatedMs + 6000);
+      }, 350);
+    }, estimatedMs + 5000);
 
     utter.onstart = () => {
       if (epoch !== speechEpoch) return finish(true);
       started = true;
       clearTimeout(noStartTimer);
-      startAvatarSpeech(text);
+      startAvatarSpeech(chunkText);
     };
     utter.onboundary = () => {
       if (epoch !== speechEpoch) return;
       started = true;
       clearTimeout(noStartTimer);
-      if (!isAvatarSpeaking) startAvatarSpeech(text);
+      if (!isAvatarSpeaking) startAvatarSpeech(chunkText);
       pulseAvatarMouth(1.0);
-      broadcastAvatar('speak_boundary', text);
+      broadcastAvatar('speak_boundary', chunkText);
     };
     utter.onend = () => finish(true);
     utter.onerror = ev => finish(false, ev?.error || 'onerror');
@@ -1063,27 +1142,47 @@ function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false)
       }
     };
 
-    const needsWarmup = speechSynthesis.speaking || speechSynthesis.pending;
-    if (needsWarmup) {
+    const isActive = speechSynthesis.speaking || speechSynthesis.pending;
+    if (isActive && isFirstChunk) {
       try { speechSynthesis.cancel(); } catch (_) {}
-      setTimeout(launch, 200);
+      setTimeout(launch, 160);
+    } else if (isFirstChunk) {
+      setTimeout(launch, 90);
     } else {
-      setTimeout(launch, 80);
+      launch();
     }
   });
 }
 
-function speak(text) {
+async function speakViaSpeechSynthesis(text, epoch, attempt = 1, skipFallback = false) {
+  const chunks = splitSpeechChunks(text, 220);
+  if (!chunks.length) {
+    if (epoch === speechEpoch) stopAvatarSpeech(false);
+    return;
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    if (epoch !== speechEpoch) return;
+    await speakViaSpeechSynthesisChunk(chunks[i], epoch, i === 0, attempt, skipFallback);
+  }
+  if (epoch === speechEpoch) stopAvatarSpeech(false);
+}
+
+async function speak(text) {
   const myEpoch = ++speechEpoch;
   if (!$('ttsEnabled').checked) {
     return waitSilentAvatar(text, myEpoch);
   }
   const engine = $('ttsEngine').value;
-  if (engine === 'streamelements') {
-    return speakViaStreamElements(text, myEpoch);
-  }
+
   if (engine === 'speech') {
     return speakViaSpeechSynthesis(text, myEpoch);
+  }
+
+  await sleepMs(120);
+  if (myEpoch !== speechEpoch) return;
+
+  if (engine === 'streamelements') {
+    return speakViaStreamElements(text, myEpoch);
   }
   return speakViaGoogleTts(text, myEpoch);
 }
@@ -1132,15 +1231,12 @@ function enqueueTask(task) {
   processQueue();
 }
 
-// Отдельная функция обработки сообщений чата/теста
 function handleChatMessage(user, message) {
   enqueueTask({ source: 'chat', user, message });
 }
 
-// Отдельная функция вольной импровизации
 function runImprovTurn() {
   if (($('improvInterval')?.value || 'free') === 'off') return;
-  // Не копим заранее несколько импровизаций в очереди, если одна уже ждёт
   if (queue.some(item => item.source === 'improv')) return;
 
   const movie = $('currentMovie')?.value.trim();
@@ -1314,7 +1410,7 @@ function connectTwitch() {
   ws.onerror = () => setStatus('Ошибка сети', 'err');
   ws.onclose = () => {
     setStatus('Отключено');
-    $('connectBtn').textContent = 'Отключить чат';
+    $('connectBtn').textContent = 'Подключить чат';
   };
 }
 
