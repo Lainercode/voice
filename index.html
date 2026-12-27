@@ -329,6 +329,30 @@ const MOODS = [
   "Сейчас ответь тепло и с иронией, поддержи разговор с чатом."
 ];
 
+const IMPROV_SEEDS = [
+  'неожиданное сравнение с ночной сменой',
+  'спор о том, что хуже: плохая концовка или затянутое начало',
+  'деталь фона, которую обычно никто не замечает',
+  'короткий парадокс про время и тишину в эфире',
+  'ирония над правилами хорошего тона в чате',
+  'мысль про саундтрек, который тянет всю сцену',
+  'вопрос-ловушка без очевидного ответа',
+  'наблюдение про усталость от клише',
+  'мини-гипотеза, как бы это выглядело в другом жанре',
+  'бытовая мелочь, которая внезапно бесит'
+];
+
+const IMPROVED_MEMORY_KEY = 'twitch_ai_improv_memory_v1';
+let lastImprovSeedIndex = -1;
+const improvMemory = (() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(IMPROVED_MEMORY_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.slice(-20) : [];
+  } catch (_) {
+    return [];
+  }
+})();
+
 const IMPROV_RANGES = {
   off: null,
   free: [150, 720],
@@ -1234,19 +1258,29 @@ function enqueueTask(task) {
 }
 
 function handleChatMessage(user, message) {
-  enqueueTask({ source: 'chat', user, message });
+  enqueueTask({ source: 'chat', user, message, isImprov: false });
 }
 
 function runImprovTurn() {
   if (($('improvInterval')?.value || 'free') === 'off') return;
   if (queue.some(item => item.source === 'improv')) return;
 
+  let idx = Math.floor(Math.random() * IMPROV_SEEDS.length);
+  if (IMPROV_SEEDS.length > 1 && idx === lastImprovSeedIndex) {
+    idx = (idx + 1) % IMPROV_SEEDS.length;
+  }
+  lastImprovSeedIndex = idx;
+  const seed = IMPROV_SEEDS[idx];
   const movie = $('currentMovie')?.value.trim();
-  const promptMsg = movie
-    ? `Сам начни короткую живую реплику-импровизацию про фильм "${movie}" или атмосферу просмотра, без заготовленных фраз.`
-    : `Сам начни короткую вольную импровизацию на стриме — мысль, наблюдение или вопрос в пустоту без шаблонов.`;
 
-  enqueueTask({ source: 'improv', user: 'Эфир', message: promptMsg });
+  const recentImprov = improvMemory.slice(-8).join(' | ');
+  const antiRepeat = recentImprov ? ` Не повторяй темы и формулировки из прошлых импровизаций: ${recentImprov}.` : '';
+
+  const promptMsg = movie
+    ? `Сделай новую короткую импровизацию про фильм "${movie}" через угол "${seed}".${antiRepeat}`
+    : `Сделай новую короткую импровизацию на стриме через угол "${seed}".${antiRepeat}`;
+
+  enqueueTask({ source: 'improv', user: 'Эфир', message: promptMsg, isImprov: true });
 }
 
 function scheduleImprov() {
@@ -1274,7 +1308,7 @@ async function processQueue() {
 
   const item = queue.shift();
   try {
-    await askGemini(item.user, item.message);
+    await askGemini(item.user, item.message, Boolean(item.isImprov));
   } finally {
     isBusy = false;
     if (queue.length) {
@@ -1283,7 +1317,7 @@ async function processQueue() {
   }
 }
 
-async function askGemini(user, message) {
+async function askGemini(user, message, isImprov = false) {
   const apiKey = $('apiKey').value.trim() || localStorage.getItem('gemini_api_key');
   if (!apiKey) {
     addLog('sys', 'Ошибка: сначала вставь и сохрани Gemini API ключ.');
@@ -1298,8 +1332,9 @@ async function askGemini(user, message) {
     ? `Сейчас на стриме идёт фильм: "${movie}". Если вопрос про кино — опирайся на него. Если вопрос сторонний — не притягивай фильм за уши, отвечай нормально.`
     : `Фильма сейчас нет — просто общаемся на стриме. Отвечай на любые темы от зрителей.`;
 
-  const historyText = memory.length
-    ? `\nНе повторяй формулировки и интонацию из своих прошлых реплик:\n- ${memory.join('\n- ')}`
+  const historySource = isImprov ? improvMemory : memory;
+  const historyText = historySource.length
+    ? `\nНе повторяй формулировки и интонацию из своих прошлых реплик:\n- ${historySource.join('\n- ')}`
     : '';
 
   const systemPrompt = [
@@ -1329,7 +1364,12 @@ async function askGemini(user, message) {
     if (!reply) throw new Error('Пустой ответ от модели');
 
     memory.push(reply);
-    if (memory.length > 5) memory.shift();
+    if (memory.length > 20) memory.shift();
+    if (isImprov) {
+      improvMemory.push(reply);
+      if (improvMemory.length > 20) improvMemory.shift();
+      try { localStorage.setItem(IMPROVED_MEMORY_KEY, JSON.stringify(improvMemory)); } catch (_) {}
+    }
 
     addLog('bot', reply, `Бот (${model}) • настроение: ${mood.slice(0, 34)}...`);
     await speak(reply);
