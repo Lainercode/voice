@@ -52,7 +52,7 @@
   }
   input[type="range"] { flex: 1; min-width: 130px; accent-color: #9147ff; }
   input:focus, select:focus { outline: none; border-color: #9147ff; }
-  button {
+  button, a.btn-link {
     background: #9147ff;
     color: #fff;
     border: none;
@@ -61,10 +61,13 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
   }
-  button:hover { background: #772ce8; }
-  button.secondary { background: #2c2c32; }
-  button.secondary:hover { background: #3a3a40; }
+  button:hover, a.btn-link:hover { background: #772ce8; }
+  button.secondary, a.btn-link.secondary { background: #2c2c32; }
+  button.secondary:hover, a.btn-link.secondary:hover { background: #3a3a40; }
   button.danger { background: #b91c1c; }
   button.danger:hover { background: #991b1b; }
   .status { font-size: 12px; padding: 4px 8px; border-radius: 4px; background: #2c2c32; }
@@ -185,6 +188,7 @@
     <div class="row">
       <input type="password" id="apiKey" placeholder="Вставь Gemini API ключ (AIza...)">
       <button id="saveKeyBtn">Сохранить ключ</button>
+      <a class="btn-link secondary" href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer" title="Открыть страницу ключей Gemini в новой вкладке">Новый ключ</a>
       <button class="secondary" id="toggleKeyBtn">Показать</button>
       <button class="secondary" id="hideUiBtn">Скрыть интерфейс</button>
     </div>
@@ -877,7 +881,6 @@ function splitSpeechChunks(text, maxLen = 220) {
   return chunks;
 }
 
-// Запятая даёт короткий разгон звуковому тракту без чтения точек вслух
 function padSpeechStart(text) {
   const t = (text || '').trim();
   if (!t) return '';
@@ -1220,7 +1223,6 @@ function addLog(type, text, meta = '') {
   log.scrollTop = log.scrollHeight;
 }
 
-// --- Единая честная FIFO-очередь для чата и импровизации ---
 function enqueueTask(task) {
   queue.push(task);
   if (isBusy) {
