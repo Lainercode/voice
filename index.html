@@ -1504,9 +1504,11 @@ async function sendDirectTtsRemote() {
     return;
   }
 
+  const url = `https://ntfy.sh/${encodeURIComponent(topic)}`;
+
   try {
     setDirectTtsState('Отправляю в канал...');
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       body: text
@@ -1515,7 +1517,21 @@ async function sendDirectTtsRemote() {
     input.value = '';
     setDirectTtsState(`Отправлено в канал: ${text}`);
   } catch (err) {
-    setDirectTtsState(`Ошибка отправки в канал: ${err.message}`);
+    try {
+      await fetch(url, { method: 'POST', mode: 'no-cors', body: text });
+      input.value = '';
+      setDirectTtsState(`Отправлено (no-cors): ${text}`);
+    } catch (_) {
+      if (typeof navigator.sendBeacon === 'function') {
+        const ok = navigator.sendBeacon(url, text);
+        if (ok) {
+          input.value = '';
+          setDirectTtsState(`Отправлено (beacon): ${text}`);
+          return;
+        }
+      }
+      setDirectTtsState(`Ошибка отправки в канал: ${err.message}`);
+    }
   }
 }
 
