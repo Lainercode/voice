@@ -43,7 +43,7 @@
   .extra-keys { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
   .extra-keys:empty { display: none; margin-bottom: 0; }
   .key-tag { font-size: 12px; color: #adadb8; min-width: 76px; }
-  input[type="text"], input[type="password"], select {
+  input[type="text"], input[type="password"], textarea, select {
     flex: 1;
     min-width: 170px;
     background: #0e0e10;
@@ -52,9 +52,16 @@
     padding: 8px 10px;
     border-radius: 6px;
     font-size: 14px;
+    font-family: inherit;
+  }
+  #directTtsInput {
+    width: 100%;
+    flex: 1 1 100%;
+    min-height: 76px;
+    resize: vertical;
   }
   input[type="range"] { flex: 1; min-width: 130px; accent-color: #9147ff; }
-  input:focus, select:focus { outline: none; border-color: #9147ff; }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: #9147ff; }
   button, a.btn-link {
     background: #9147ff;
     color: #fff;
@@ -322,7 +329,9 @@
   <div class="card" id="directTtsCard">
     <h2>Прямая озвучка (без бота)</h2>
     <div class="row">
-      <input type="text" id="directTtsInput" placeholder="Напиши текст для озвучки (новое заменит прошлое)...">
+      <textarea id="directTtsInput" placeholder="Напиши текст для озвучки (новое заменит прошлое)..."></textarea>
+    </div>
+    <div class="row">
       <button type="button" id="directTtsSendBtn">Озвучить</button>
       <button type="button" class="secondary" id="directTtsRemoteSendBtn" title="Отправить текст в GitHub Gist">В Gist</button>
       <button type="button" class="secondary" id="directTtsStopBtn">Стоп</button>
@@ -1548,7 +1557,10 @@ async function sendDirectTtsRemote() {
 $('directTtsSendBtn')?.addEventListener('click', sendDirectTts);
 $('directTtsRemoteSendBtn')?.addEventListener('click', sendDirectTtsRemote);
 $('directTtsInput')?.addEventListener('keydown', e => {
-  if (e.key === 'Enter') sendDirectTts();
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendDirectTts();
+  }
 });
 $('directTtsStopBtn')?.addEventListener('click', () => stopDirectTts('Остановлено'));
 $('directGistId')?.addEventListener('input', () => {
