@@ -324,13 +324,14 @@
     <div class="row">
       <input type="text" id="directTtsInput" placeholder="Напиши текст для озвучки (новое заменит прошлое)...">
       <button type="button" id="directTtsSendBtn">Озвучить</button>
-      <button type="button" class="secondary" id="directTtsRemoteSendBtn" title="Отправить текст в общий канал ntfy.sh для всех устройств">В канал</button>
+      <button type="button" class="secondary" id="directTtsRemoteSendBtn" title="Отправить текст в GitHub Gist">В Gist</button>
       <button type="button" class="secondary" id="directTtsStopBtn">Стоп</button>
     </div>
     <div class="row">
-      <input type="text" id="directTtsTopic" placeholder="ID общего канала ntfy.sh (например: strmtvch-tts-94k2m7)">
+      <input type="text" id="directGistId" placeholder="ID секретного Gist">
+      <input type="password" id="directGistToken" placeholder="GitHub Token (scope: gist)">
       <label class="checkbox-label">
-        <input type="checkbox" id="directTtsListen"> Слушать канал (для ПК/OBS)
+        <input type="checkbox" id="directTtsListen"> Слушать Gist (для ПК/OBS)
       </label>
       <span id="directTtsNetStatus" class="status">Локально</span>
     </div>
@@ -371,6 +372,9 @@ const IMPROV_SEEDS = [
 
 const IMPROVED_MEMORY_KEY = 'twitch_ai_improv_memory_v1';
 const EXTRA_KEYS_STORAGE_KEY = 'gemini_extra_keys';
+const GIST_ID_KEY = 'direct_tts_gist_id';
+const GIST_TOKEN_KEY = 'direct_tts_gist_token';
+const GIST_LISTEN_KEY = 'direct_tts_gist_listen';
 const KEY_COOLDOWN_MS = 120000;
 let lastImprovSeedIndex = -1;
 const keyCooldownUntil = new Map();
@@ -778,8 +782,9 @@ function savePrefs() {
   localStorage.setItem('tts_pitch', $('pitchRange').value);
   localStorage.setItem('tts_enabled', $('ttsEnabled').checked ? '1' : '0');
   localStorage.setItem('auto_connect', $('autoConnect').checked ? '1' : '0');
-  localStorage.setItem('direct_tts_ntfy_topic', ($('directTtsTopic')?.value || '').trim());
-  localStorage.setItem('direct_tts_ntfy_listen', $('directTtsListen')?.checked ? '1' : '0');
+  localStorage.setItem(GIST_ID_KEY, ($('directGistId')?.value || '').trim());
+  localStorage.setItem(GIST_TOKEN_KEY, ($('directGistToken')?.value || '').trim());
+  localStorage.setItem(GIST_LISTEN_KEY, $('directTtsListen')?.checked ? '1' : '0');
 }
 
 function loadSettings() {
@@ -799,8 +804,9 @@ function loadSettings() {
   const savedFilter = localStorage.getItem('tts_gender_filter');
   const savedProfile = localStorage.getItem('tts_voice_profile');
   const savedAllLangs = localStorage.getItem('tts_all_langs');
-  const savedDirectTopic = localStorage.getItem('direct_tts_ntfy_topic') || '';
-  const savedDirectListen = localStorage.getItem('direct_tts_ntfy_listen');
+  const savedGistId = localStorage.getItem(GIST_ID_KEY) || '';
+  const savedGistToken = localStorage.getItem(GIST_TOKEN_KEY) || '';
+  const savedGistListen = localStorage.getItem(GIST_LISTEN_KEY);
 
   $('apiKey').value = savedKey;
   $('extraKeysContainer').innerHTML = '';
@@ -840,9 +846,10 @@ function loadSettings() {
 
   if (savedEnabled !== null) $('ttsEnabled').checked = savedEnabled === '1';
   if (savedAuto !== null) $('autoConnect').checked = savedAuto === '1';
-  if ($('directTtsTopic')) $('directTtsTopic').value = savedDirectTopic;
-  if ($('directTtsListen') && savedDirectListen !== null) {
-    $('directTtsListen').checked = savedDirectListen === '1';
+  if ($('directGistId')) $('directGistId').value = savedGistId;
+  if ($('directGistToken')) $('directGistToken').value = savedGistToken;
+  if ($('directTtsListen') && savedGistListen !== null) {
+    $('directTtsListen').checked = savedGistListen === '1';
   }
 
   if (isAvatarUrlMode) {
@@ -1368,7 +1375,8 @@ $('clearLogBtn').onclick = () => { $('log').innerHTML = ''; };
 /* Автономный блок прямой озвучки: без бота, новое сообщение заменяет прошлое */
 const directTtsQueue = [];
 let directTtsActive = false;
-let directTtsEventSource = null;
+let directGistTimer = null;
+let lastGistTs = 0;
 
 function setDirectTtsState(text) {
   const el = $('directTtsState');
@@ -1432,14 +1440,51 @@ function sendDirectTts() {
   runDirectTtsLoop();
 }
 
-function getSafeNtfyTopic() {
-  return ($('directTtsTopic')?.value || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+function closeDirectTtsStream() {
+  if (directGistTimer) {
+    clearInterval(directGistTimer);
+    directGistTimer = null;
+  }
 }
 
-function closeDirectTtsStream() {
-  if (directTtsEventSource) {
-    try { directTtsEventSource.close(); } catch (_) {}
-    directTtsEventSource = null;
+async function pollDirectGist() {
+  const id = ($('directGistId')?.value || '').trim();
+  const token = ($('directGistToken')?.value || '').trim();
+  if (!id || !token) return;
+
+  try {
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(id)}`, {
+      cache: 'no-store',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/vnd.github+json'
+      }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const raw = data?.files?.['tts.json']?.content;
+    if (!raw) return;
+
+    const payload = JSON.parse(raw);
+    const ts = Number(payload?.ts) || 0;
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+
+    if (lastGistTs === 0) {
+      lastGistTs = ts;
+      setDirectTtsNetStatus('Слушаю Gist', 'ok');
+      return;
+    }
+
+    if (ts > lastGistTs && text) {
+      lastGistTs = ts;
+      setDirectTtsNetStatus('Слушаю Gist', 'ok');
+      if ($('directTtsInput')) {
+        $('directTtsInput').value = text;
+        sendDirectTts();
+      }
+    }
+  } catch (err) {
+    setDirectTtsNetStatus(`Ошибка: ${err.message}`, 'err');
   }
 }
 
@@ -1449,47 +1494,17 @@ function syncDirectTtsStream() {
     setDirectTtsNetStatus('Локально');
     return;
   }
-  const topic = getSafeNtfyTopic();
-  if (!topic) {
-    setDirectTtsNetStatus('Укажи ID канала', 'err');
-    return;
-  }
-  if (!('EventSource' in window)) {
-    setDirectTtsNetStatus('Нет SSE', 'err');
+  const id = ($('directGistId')?.value || '').trim();
+  const token = ($('directGistToken')?.value || '').trim();
+  if (!id || !token) {
+    setDirectTtsNetStatus('Укажи ID и токен', 'err');
     return;
   }
 
+  lastGistTs = 0;
   setDirectTtsNetStatus('Подключение...');
-  try {
-    const es = new EventSource(`https://ntfy.sh/${encodeURIComponent(topic)}/sse`);
-    directTtsEventSource = es;
-
-    es.onopen = () => {
-      if (directTtsEventSource === es) {
-        setDirectTtsNetStatus(`Слушаю: ${topic}`, 'ok');
-      }
-    };
-    es.onmessage = ev => {
-      if (directTtsEventSource !== es) return;
-      try {
-        const data = JSON.parse(ev.data);
-        if (data && data.event === 'message' && typeof data.message === 'string') {
-          const incoming = data.message.trim();
-          if (incoming && $('directTtsInput')) {
-            $('directTtsInput').value = incoming;
-            sendDirectTts();
-          }
-        }
-      } catch (_) {}
-    };
-    es.onerror = () => {
-      if (directTtsEventSource === es) {
-        setDirectTtsNetStatus('Переподключение...', 'err');
-      }
-    };
-  } catch (_) {
-    setDirectTtsNetStatus('Ошибка канала', 'err');
-  }
+  pollDirectGist();
+  directGistTimer = setInterval(pollDirectGist, 2000);
 }
 
 async function sendDirectTtsRemote() {
@@ -1498,40 +1513,35 @@ async function sendDirectTtsRemote() {
   const text = input.value.trim();
   if (!text) return;
 
-  const topic = getSafeNtfyTopic();
-  if (!topic) {
-    setDirectTtsState('Сначала укажи ID общего канала ntfy.sh');
+  const id = ($('directGistId')?.value || '').trim();
+  const token = ($('directGistToken')?.value || '').trim();
+  if (!id || !token) {
+    setDirectTtsState('Сначала укажи ID Gist и GitHub Token');
     return;
   }
 
-  const url = `https://ntfy.sh/${encodeURIComponent(topic)}`;
-
   try {
-    setDirectTtsState('Отправляю в канал...');
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      body: text
+    setDirectTtsState('Отправляю в Gist...');
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        files: {
+          'tts.json': {
+            content: JSON.stringify({ text, ts: Date.now() })
+          }
+        }
+      })
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     input.value = '';
-    setDirectTtsState(`Отправлено в канал: ${text}`);
+    setDirectTtsState(`Отправлено в Gist: ${text}`);
   } catch (err) {
-    try {
-      await fetch(url, { method: 'POST', mode: 'no-cors', body: text });
-      input.value = '';
-      setDirectTtsState(`Отправлено (no-cors): ${text}`);
-    } catch (_) {
-      if (typeof navigator.sendBeacon === 'function') {
-        const ok = navigator.sendBeacon(url, text);
-        if (ok) {
-          input.value = '';
-          setDirectTtsState(`Отправлено (beacon): ${text}`);
-          return;
-        }
-      }
-      setDirectTtsState(`Ошибка отправки в канал: ${err.message}`);
-    }
+    setDirectTtsState(`Ошибка Gist: ${err.message}`);
   }
 }
 
@@ -1541,7 +1551,11 @@ $('directTtsInput')?.addEventListener('keydown', e => {
   if (e.key === 'Enter') sendDirectTts();
 });
 $('directTtsStopBtn')?.addEventListener('click', () => stopDirectTts('Остановлено'));
-$('directTtsTopic')?.addEventListener('input', () => {
+$('directGistId')?.addEventListener('input', () => {
+  savePrefs();
+  if ($('directTtsListen')?.checked) syncDirectTtsStream();
+});
+$('directGistToken')?.addEventListener('input', () => {
   savePrefs();
   if ($('directTtsListen')?.checked) syncDirectTtsStream();
 });
