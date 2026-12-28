@@ -95,6 +95,7 @@
   .msg.bot { background: #261b3d; border-left: 3px solid #9147ff; }
   .msg.sys { background: transparent; color: #8a8a93; font-size: 12px; padding: 2px 4px; }
   .msg .meta { font-size: 11px; color: #adadb8; margin-bottom: 2px; }
+  .direct-tts-note { font-size: 12px; color: #8a8a93; }
 
   .avatar-stage {
     position: relative;
@@ -316,6 +317,18 @@
   <div class="card">
     <h2>Лог чата и ответов</h2>
     <div id="log"></div>
+  </div>
+
+  <div class="card" id="directTtsCard">
+    <h2>Прямая озвучка (без бота)</h2>
+    <div class="row">
+      <input type="text" id="directTtsInput" placeholder="Напиши текст для озвучки (новое заменит прошлое)...">
+      <button type="button" id="directTtsSendBtn">Озвучить</button>
+      <button type="button" class="secondary" id="directTtsStopBtn">Стоп</button>
+    </div>
+    <div class="row">
+      <span class="direct-tts-note" id="directTtsState">Готово</span>
+    </div>
   </div>
 </div>
 
@@ -1334,6 +1347,71 @@ $('stopSpeakBtn').onclick = () => {
   addLog('sys', 'Озвучка остановлена, общая очередь очищена.');
 };
 $('clearLogBtn').onclick = () => { $('log').innerHTML = ''; };
+
+/* Автономный блок прямой озвучки: без бота, новое сообщение заменяет прошлое */
+const directTtsQueue = [];
+let directTtsActive = false;
+
+function setDirectTtsState(text) {
+  const el = $('directTtsState');
+  if (el) el.textContent = text;
+}
+
+function stopDirectTts(reason = 'Остановлено') {
+  directTtsQueue.length = 0;
+  directTtsActive = false;
+  speechEpoch++;
+  stopCurrentAudio();
+  if ('speechSynthesis' in window) {
+    try { speechSynthesis.cancel(); } catch (_) {}
+  }
+  stopAvatarSpeech(false);
+  setDirectTtsState(reason);
+}
+
+async function runDirectTtsLoop() {
+  if (directTtsActive) return;
+  directTtsActive = true;
+
+  try {
+    while (directTtsQueue.length) {
+      const nextText = directTtsQueue.shift();
+      setDirectTtsState(`Читаю: ${nextText}`);
+      await speak(nextText);
+    }
+  } finally {
+    directTtsActive = false;
+    if (!directTtsQueue.length) {
+      setDirectTtsState('Готово');
+    }
+  }
+}
+
+function sendDirectTts() {
+  const input = $('directTtsInput');
+  if (!input) return;
+  const text = input.value.trim();
+  if (!text) return;
+
+  input.value = '';
+  /* Удаляем предыдущие несыгранные сообщения и прерываем текущее чтение */
+  directTtsQueue.length = 0;
+  speechEpoch++;
+  stopCurrentAudio();
+  if ('speechSynthesis' in window) {
+    try { speechSynthesis.cancel(); } catch (_) {}
+  }
+  stopAvatarSpeech(false);
+
+  directTtsQueue.push(text);
+  runDirectTtsLoop();
+}
+
+$('directTtsSendBtn')?.addEventListener('click', sendDirectTts);
+$('directTtsInput')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') sendDirectTts();
+});
+$('directTtsStopBtn')?.addEventListener('click', () => stopDirectTts('Остановлено'));
 
 function addLog(type, text, meta = '') {
   const div = document.createElement('div');
