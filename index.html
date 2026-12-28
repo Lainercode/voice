@@ -40,6 +40,9 @@
   h2 { font-size: 14px; margin-bottom: 8px; color: #adadb8; text-transform: uppercase; letter-spacing: 0.5px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
   .row:last-child { margin-bottom: 0; }
+  .extra-keys { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .extra-keys:empty { display: none; margin-bottom: 0; }
+  .key-tag { font-size: 12px; color: #adadb8; min-width: 76px; }
   input[type="text"], input[type="password"], select {
     flex: 1;
     min-width: 170px;
@@ -187,11 +190,14 @@
 
     <div class="row">
       <input type="password" id="apiKey" placeholder="Вставь Gemini API ключ (AIza...)">
-      <button id="saveKeyBtn">Сохранить ключ</button>
+      <button class="secondary" type="button" id="addKeyBtn" title="Добавить запасной API ключ">+ Ключ</button>
+      <button id="saveKeyBtn">Сохранить всё</button>
       <a class="btn-link secondary" href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer" title="Открыть страницу ключей Gemini в новой вкладке">Новый ключ</a>
       <button class="secondary" id="toggleKeyBtn">Показать</button>
       <button class="secondary" id="hideUiBtn">Скрыть интерфейс</button>
     </div>
+
+    <div class="extra-keys" id="extraKeysContainer"></div>
 
     <div class="row">
       <select id="modelSelect" title="Выбор модели Gemini">
@@ -343,7 +349,10 @@ const IMPROV_SEEDS = [
 ];
 
 const IMPROVED_MEMORY_KEY = 'twitch_ai_improv_memory_v1';
+const EXTRA_KEYS_STORAGE_KEY = 'gemini_extra_keys';
+const KEY_COOLDOWN_MS = 120000;
 let lastImprovSeedIndex = -1;
+const keyCooldownUntil = new Map();
 const improvMemory = (() => {
   try {
     const parsed = JSON.parse(localStorage.getItem(IMPROVED_MEMORY_KEY) || '[]');
@@ -652,8 +661,86 @@ function syncModelUI(modelValue) {
   }
 }
 
+/* Вспомогательный блок запасных ключей (не меняет логику основного #apiKey) */
+function renumberExtraKeys() {
+  const rows = [...$('extraKeysContainer').querySelectorAll('.row')];
+  rows.forEach((row, idx) => {
+    const label = row.querySelector('.key-tag');
+    if (label) label.textContent = `Запасной #${idx + 2}`;
+  });
+}
+
+function addExtraKeyRow(value = '', focusNew = false) {
+  const container = $('extraKeysContainer');
+  if (!container) return;
+  const row = document.createElement('div');
+  row.className = 'row';
+
+  const tag = document.createElement('span');
+  tag.className = 'key-tag';
+
+  const inp = document.createElement('input');
+  inp.type = $('apiKey').type === 'text' ? 'text' : 'password';
+  inp.className = 'extra-api-key';
+  inp.placeholder = 'Запасной Gemini API ключ (AIza...)';
+  inp.value = value;
+  inp.addEventListener('input', savePrefs);
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'secondary';
+  delBtn.textContent = '×';
+  delBtn.title = 'Удалить запасной ключ';
+  delBtn.onclick = () => {
+    row.remove();
+    renumberExtraKeys();
+    savePrefs();
+  };
+
+  row.append(tag, inp, delBtn);
+  container.appendChild(row);
+  renumberExtraKeys();
+  if (focusNew) inp.focus();
+}
+
+function getExtraApiKeys() {
+  return [...document.querySelectorAll('.extra-api-key')]
+    .map(inp => inp.value.trim())
+    .filter(Boolean);
+}
+
+function getAllApiKeys() {
+  const primary = $('apiKey').value.trim();
+  const list = [];
+  if (primary) list.push({ key: primary, label: 'основной #1' });
+  getExtraApiKeys().forEach((key, idx) => {
+    if (!list.some(item => item.key === key)) {
+      list.push({ key, label: `запасной #${idx + 2}` });
+    }
+  });
+  return list;
+}
+
+function isLimitError(status, message) {
+  const low = String(message || '').toLowerCase();
+  return status === 429
+    || low.includes('resource_exhausted')
+    || low.includes('quota')
+    || low.includes('exceeded')
+    || low.includes('rate limit')
+    || low.includes('too many requests')
+    || low.includes('requests per')
+    || low.includes('tokens per')
+    || low.includes('limit')
+    || low.includes('лимит')
+    || low.includes('квот');
+}
+
 function savePrefs() {
   localStorage.setItem('gemini_api_key', $('apiKey').value.trim());
+  try {
+    localStorage.setItem(EXTRA_KEYS_STORAGE_KEY, JSON.stringify(getExtraApiKeys()));
+  } catch (_) {}
   localStorage.setItem('gemini_model', getActiveModel());
   localStorage.setItem('twitch_channel', $('channel').value.trim() || 'strmtvch');
   localStorage.setItem('current_movie', $('currentMovie').value.trim());
@@ -691,6 +778,16 @@ function loadSettings() {
   const savedAllLangs = localStorage.getItem('tts_all_langs');
 
   $('apiKey').value = savedKey;
+  $('extraKeysContainer').innerHTML = '';
+  try {
+    const extras = JSON.parse(localStorage.getItem(EXTRA_KEYS_STORAGE_KEY) || '[]');
+    if (Array.isArray(extras)) {
+      extras.forEach(k => {
+        if (typeof k === 'string' && k.trim()) addExtraKeyRow(k.trim(), false);
+      });
+    }
+  } catch (_) {}
+
   $('channel').value = savedChannel;
   $('currentMovie').value = savedMovie;
   $('triggerInput').value = savedTrigger;
@@ -739,17 +836,25 @@ function matchesTrigger(message) {
   return triggers.some(t => msgLower.startsWith(t));
 }
 
+$('addKeyBtn').onclick = () => addExtraKeyRow('', true);
+
 $('saveKeyBtn').onclick = () => {
+  keyCooldownUntil.clear();
   savePrefs();
-  const key = $('apiKey').value.trim();
-  addLog('sys', key ? `API ключ и все настройки сохранены (модель: ${getActiveModel()}).` : 'Ключ очищен.');
+  const totalKeys = getAllApiKeys().length;
+  addLog('sys', totalKeys
+    ? `Сохранено всё: ключей в пуле ${totalKeys}, модель ${getActiveModel()}.`
+    : 'Ключи очищены, настройки сохранены.');
 };
 
 $('toggleKeyBtn').onclick = () => {
   const inp = $('apiKey');
-  const isPass = inp.type === 'password';
-  inp.type = isPass ? 'text' : 'password';
-  $('toggleKeyBtn').textContent = isPass ? 'Скрыть' : 'Показать';
+  const nextType = inp.type === 'password' ? 'text' : 'password';
+  inp.type = nextType;
+  document.querySelectorAll('.extra-api-key').forEach(el => {
+    el.type = nextType;
+  });
+  $('toggleKeyBtn').textContent = nextType === 'text' ? 'Скрыть' : 'Показать';
 };
 
 $('modelSelect').addEventListener('change', () => {
@@ -1318,8 +1423,8 @@ async function processQueue() {
 }
 
 async function askGemini(user, message, isImprov = false) {
-  const apiKey = $('apiKey').value.trim() || localStorage.getItem('gemini_api_key');
-  if (!apiKey) {
+  const pool = getAllApiKeys();
+  if (!pool.length) {
     addLog('sys', 'Ошибка: сначала вставь и сохрани Gemini API ключ.');
     return;
   }
@@ -1346,36 +1451,62 @@ async function askGemini(user, message, isImprov = false) {
     historyText
   ].join('\n');
 
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: `Зритель ${user} пишет: "${message}"` }] }],
-        generationConfig: { temperature: 0.9, maxOutputTokens: 220 }
-      })
-    });
+  const now = Date.now();
+  const activeKeys = pool.filter(entry => (keyCooldownUntil.get(entry.key) || 0) <= now);
+  const candidates = activeKeys.length ? activeKeys : pool;
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+  let lastError = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const entry = candidates[i];
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(entry.key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: `Зритель ${user} пишет: "${message}"` }] }],
+          generationConfig: { temperature: 0.9, maxOutputTokens: 220 }
+        })
+      });
 
-    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!reply) throw new Error('Пустой ответ от модели');
+      const data = await res.json();
+      if (!res.ok) {
+        const errMsg = data.error?.message || `HTTP ${res.status}`;
+        if (isLimitError(res.status, errMsg) && candidates.length > 1) {
+          keyCooldownUntil.set(entry.key, Date.now() + KEY_COOLDOWN_MS);
+          addLog('sys', `Лимит на ключе (${entry.label}), пробую следующий запасной ключ.`);
+          lastError = new Error(errMsg);
+          continue;
+        }
+        throw new Error(errMsg);
+      }
 
-    memory.push(reply);
-    if (memory.length > 20) memory.shift();
-    if (isImprov) {
-      improvMemory.push(reply);
-      if (improvMemory.length > 20) improvMemory.shift();
-      try { localStorage.setItem(IMPROVED_MEMORY_KEY, JSON.stringify(improvMemory)); } catch (_) {}
+      const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!reply) throw new Error('Пустой ответ от модели');
+
+      memory.push(reply);
+      if (memory.length > 20) memory.shift();
+      if (isImprov) {
+        improvMemory.push(reply);
+        if (improvMemory.length > 20) improvMemory.shift();
+        try { localStorage.setItem(IMPROVED_MEMORY_KEY, JSON.stringify(improvMemory)); } catch (_) {}
+      }
+
+      addLog('bot', reply, `Бот (${model}) • настроение: ${mood.slice(0, 34)}...`);
+      await speak(reply);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (isLimitError(0, err.message) && i < candidates.length - 1) {
+        keyCooldownUntil.set(entry.key, Date.now() + KEY_COOLDOWN_MS);
+        addLog('sys', `Лимит на ключе (${entry.label}), пробую следующий запасной ключ.`);
+        continue;
+      }
+      break;
     }
-
-    addLog('bot', reply, `Бот (${model}) • настроение: ${mood.slice(0, 34)}...`);
-    await speak(reply);
-  } catch (err) {
-    addLog('sys', `Ошибка Gemini: ${err.message}`);
   }
+
+  addLog('sys', `Ошибка Gemini: ${lastError ? lastError.message : 'все ключи недоступны'}`);
 }
 
 function sendTest() {
