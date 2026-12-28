@@ -269,6 +269,9 @@
         <option value="10-15">Каждые 10–15 минут</option>
         <option value="off">Выключено (только ответы на сообщения)</option>
       </select>
+      <label class="checkbox-label">
+        <input type="checkbox" id="wordLimit35" checked> Лимит 35 слов (как было)
+      </label>
     </div>
     <div class="row">
       <label class="checkbox-label">
@@ -381,6 +384,7 @@ const IMPROV_SEEDS = [
 
 const IMPROVED_MEMORY_KEY = 'twitch_ai_improv_memory_v1';
 const EXTRA_KEYS_STORAGE_KEY = 'gemini_extra_keys';
+const WORD_LIMIT_35_KEY = 'gemini_word_limit_35';
 const GIST_ID_KEY = 'direct_tts_gist_id';
 const GIST_TOKEN_KEY = 'direct_tts_gist_token';
 const GIST_LISTEN_KEY = 'direct_tts_gist_listen';
@@ -780,6 +784,7 @@ function savePrefs() {
   localStorage.setItem('current_movie', $('currentMovie').value.trim());
   localStorage.setItem('chat_trigger', $('triggerInput').value);
   localStorage.setItem('improv_interval', $('improvInterval').value);
+  localStorage.setItem(WORD_LIMIT_35_KEY, $('wordLimit35')?.checked ? '1' : '0');
   localStorage.setItem('tts_custom_url', $('customTtsUrl').value.trim());
   localStorage.setItem('tts_engine', $('ttsEngine').value);
   localStorage.setItem('tts_stream_voice', $('streamVoiceSelect').value);
@@ -802,6 +807,7 @@ function loadSettings() {
   const savedMovie = localStorage.getItem('current_movie') || '';
   const savedTrigger = localStorage.getItem('chat_trigger') || '';
   const savedImprov = localStorage.getItem('improv_interval') || 'free';
+  const savedWordLimit35 = localStorage.getItem(WORD_LIMIT_35_KEY);
   const savedCustomUrl = localStorage.getItem('tts_custom_url') || '';
   const savedModel = localStorage.getItem('gemini_model') || 'gemini-3.5-flash-lite';
   const savedEngine = localStorage.getItem('tts_engine') || 'speech';
@@ -833,6 +839,9 @@ function loadSettings() {
   $('triggerInput').value = savedTrigger;
   if ([...$('improvInterval').options].some(o => o.value === savedImprov)) {
     $('improvInterval').value = savedImprov;
+  }
+  if ($('wordLimit35') && savedWordLimit35 !== null) {
+    $('wordLimit35').checked = savedWordLimit35 === '1';
   }
   $('customTtsUrl').value = savedCustomUrl;
   syncModelUI(savedModel);
@@ -925,6 +934,12 @@ $('improvInterval').addEventListener('change', () => {
   if ($('improvInterval').value === 'off') {
     addLog('sys', 'Импровизация выключена: бот отвечает только на сообщения.');
   }
+});
+$('wordLimit35')?.addEventListener('change', () => {
+  savePrefs();
+  addLog('sys', $('wordLimit35').checked
+    ? 'Включён лимит 35 слов (как было).'
+    : 'Лимит 35 слов снят, бюджет ответа увеличен до 700 токенов.');
 });
 $('customTtsUrl').addEventListener('input', savePrefs);
 $('ttsEngine').addEventListener('change', savePrefs);
@@ -1673,6 +1688,7 @@ async function askGemini(user, message, isImprov = false) {
   const model = getActiveModel();
   const movie = $('currentMovie').value.trim();
   const mood = MOODS[Math.floor(Math.random() * MOODS.length)];
+  const useWordLimit35 = $('wordLimit35')?.checked ?? true;
 
   const movieContext = movie
     ? `Сейчас на стриме идёт фильм: "${movie}". Если вопрос про кино — опирайся на него. Если вопрос сторонний — не притягивай фильм за уши, отвечай нормально.`
@@ -1683,12 +1699,16 @@ async function askGemini(user, message, isImprov = false) {
     ? `\nНе повторяй формулировки и интонацию из своих прошлых реплик:\n- ${historySource.join('\n- ')}`
     : '';
 
+  const styleRule = useWordLimit35
+    ? 'Отвечай коротко (1–2 предложения, до 35 слов), живым разговорным русским языком, без шаблонных вступлений, без мата, оскорблений, политики и запрещённых на Twitch слов.'
+    : 'Отвечай живым разговорным русским языком, дописывай мысль до конца, без шаблонных вступлений, без мата, оскорблений, политики и запрещённых на Twitch слов.';
+
   const systemPrompt = [
     `Ты живой, непредсказуемый соведущий на Twitch-стриме канала ${$('channel').value.trim()}.`,
     movieContext,
     `Правило подачи: ${mood}`,
     `Строго запрещено упоминать, угадывать или выдумывать город, страну, регион, адрес, IP-адреса или локацию стримера.`,
-    `Отвечай коротко (1–2 предложения, до 35 слов), живым разговорным русским языком, без шаблонных вступлений, без мата, оскорблений, политики и запрещённых на Twitch слов.`,
+    styleRule,
     historyText
   ].join('\n');
 
@@ -1706,7 +1726,7 @@ async function askGemini(user, message, isImprov = false) {
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: `Зритель ${user} пишет: "${message}"` }] }],
-          generationConfig: { temperature: 0.9, maxOutputTokens: 220 }
+          generationConfig: { temperature: 0.9, maxOutputTokens: useWordLimit35 ? 220 : 700 }
         })
       });
 
@@ -1722,8 +1742,13 @@ async function askGemini(user, message, isImprov = false) {
         throw new Error(errMsg);
       }
 
-      const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      const candidate = data.candidates?.[0];
+      const parts = candidate?.content?.parts || [];
+      const reply = parts.map(p => p.text || '').join('').trim();
       if (!reply) throw new Error('Пустой ответ от модели');
+      if (candidate?.finishReason === 'MAX_TOKENS') {
+        addLog('sys', 'Ответ был обрезан по лимиту токенов (MAX_TOKENS).');
+      }
 
       memory.push(reply);
       if (memory.length > 20) memory.shift();
