@@ -248,6 +248,8 @@
       <label class="checkbox-label">
         <input type="checkbox" id="autoConnect" checked> Автоподключать чат при открытии
       </label>
+      <a class="btn-link secondary" href="https://strmweb.github.io/voice/" target="_blank" rel="noopener noreferrer" title="Открыть голосовые в новой вкладке">гс</a>
+      <a class="btn-link secondary" href="https://strmweb.github.io/films/" target="_blank" rel="noopener noreferrer" title="Открыть фильмы в новой вкладке">f</a>
     </div>
   </div>
 
@@ -278,7 +280,7 @@
       <input type="text" id="currentMovie" placeholder="Текущий фильм (оставь пустым для обычного общения)">
     </div>
     <div class="row">
-      <input type="text" id="triggerInput" placeholder="Триггер в начале (например: ! или !бот, ?). Пусто = отвечать на всё">
+      <input type="text" id="triggerInput" placeholder="Триггер в конце (например: ! или ?, бот). Пусто = отвечать на всё">
     </div>
     <div class="row">
       <input type="text" id="customTtsUrl" placeholder="Свой TTS URL (опционально, с {text} и {voice})">
@@ -944,7 +946,7 @@ function matchesTrigger(message) {
   const msgLower = message.trim().toLowerCase();
   const triggers = raw.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
   if (!triggers.length) return true;
-  return triggers.some(t => msgLower.startsWith(t));
+  return triggers.some(t => msgLower.endsWith(t));
 }
 
 $('addKeyBtn').onclick = () => addExtraKeyRow('', true);
@@ -2254,7 +2256,7 @@ function sendTest() {
   $('testInput').value = '';
   addLog('', text, 'Тест (ты)');
   if (!matchesTrigger(text)) {
-    addLog('sys', 'Пропущено: сообщение не начинается с заданного триггера.');
+    addLog('sys', 'Пропущено: сообщение не заканчивается заданным триггером.');
     return;
   }
   handleChatMessage('Тестер', text);
