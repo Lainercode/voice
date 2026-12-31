@@ -355,6 +355,9 @@
   <div class="card" id="voiceQueueCard">
     <h2>Голосовые записи (очередь автовоспроизведения)</h2>
     <div class="row">
+      <label class="checkbox-label">
+        <input type="checkbox" id="voiceAcceptCheckbox" checked> Принимать голосовые записи
+      </label>
       <input type="text" id="voiceSenderInput" placeholder="От кого (необязательно, например: Зритель)">
       <button type="button" id="voiceRecBtn">Записать (до 15с)</button>
       <button type="button" id="voiceSendQueueBtn" disabled>Отправить</button>
@@ -430,6 +433,7 @@ const WORD_LIMIT_35_KEY = 'gemini_word_limit_35';
 const GIST_ID_KEY = 'direct_tts_gist_id';
 const GIST_TOKEN_KEY = 'direct_tts_gist_token';
 const GIST_LISTEN_KEY = 'direct_tts_gist_listen';
+const VOICE_ACCEPT_KEY = 'voice_accept_enabled';
 const VOICE_QUEUE_CHANNEL_KEY = 'twitch_ai_voice_queue_v1';
 const VOICE_QUEUE_ITEM_KEY = 'twitch_ai_voice_item_v1';
 const KEY_COOLDOWN_MS = 120000;
@@ -492,6 +496,10 @@ let speechEpoch = 0;
 let lastAvatarEventTs = 0;
 let lastSeenSignalSignature = '';
 let obsForceMouth = false;
+
+function isVoiceAcceptEnabled() {
+  return Boolean($('voiceAcceptCheckbox')?.checked);
+}
 
 function handleAvatarSignal(data) {
   if (!data || !data.type) return;
@@ -842,6 +850,7 @@ function savePrefs() {
   localStorage.setItem(GIST_ID_KEY, ($('directGistId')?.value || '').trim());
   localStorage.setItem(GIST_TOKEN_KEY, ($('directGistToken')?.value || '').trim());
   localStorage.setItem(GIST_LISTEN_KEY, $('directTtsListen')?.checked ? '1' : '0');
+  localStorage.setItem(VOICE_ACCEPT_KEY, isVoiceAcceptEnabled() ? '1' : '0');
 }
 
 function loadSettings() {
@@ -865,6 +874,7 @@ function loadSettings() {
   const savedGistId = localStorage.getItem(GIST_ID_KEY) || '';
   const savedGistToken = localStorage.getItem(GIST_TOKEN_KEY) || '';
   const savedGistListen = localStorage.getItem(GIST_LISTEN_KEY);
+  const savedVoiceAccept = localStorage.getItem(VOICE_ACCEPT_KEY);
 
   $('apiKey').value = savedKey;
   $('extraKeysContainer').innerHTML = '';
@@ -911,6 +921,9 @@ function loadSettings() {
   if ($('directGistToken')) $('directGistToken').value = savedGistToken;
   if ($('directTtsListen') && savedGistListen !== null) {
     $('directTtsListen').checked = savedGistListen === '1';
+  }
+  if ($('voiceAcceptCheckbox') && savedVoiceAccept !== null) {
+    $('voiceAcceptCheckbox').checked = savedVoiceAccept === '1';
   }
 
   if (isAvatarUrlMode) {
@@ -1463,14 +1476,15 @@ function renderVoiceQueue() {
   const statusEl = $('voiceQueueStatus');
   const listEl = $('voiceQueueList');
   if (statusEl) {
-    statusEl.textContent = `Очередь: ${voiceQueue.length}${voiceQueueActive ? ' (играет)' : ''}`;
+    const acceptTag = isVoiceAcceptEnabled() ? '' : ' • приём выкл';
+    statusEl.textContent = `Очередь: ${voiceQueue.length}${voiceQueueActive ? ' (играет)' : ''}${acceptTag}`;
   }
   if (!listEl) return;
   listEl.innerHTML = '';
   if (!voiceQueue.length) {
     const empty = document.createElement('div');
     empty.className = 'direct-tts-note';
-    empty.textContent = 'Очередь голосов пуста';
+    empty.textContent = isVoiceAcceptEnabled() ? 'Очередь голосов пуста' : 'Приём голосовых записей отключён';
     listEl.appendChild(empty);
     return;
   }
@@ -1519,6 +1533,7 @@ function isSpeechBusyNow() {
 }
 
 function enqueueVoiceItem(item, syncToTabs = false) {
+  if (!isVoiceAcceptEnabled()) return;
   if (!item || (!item.blob && !item.dataUrl)) return;
   const id = item.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   if (seenVoiceIds.has(id)) return;
@@ -1618,11 +1633,12 @@ async function runVoiceQueueLoop() {
   } finally {
     voiceQueueActive = false;
     renderVoiceQueue();
-    setVoiceQueueNote('Очередь голосов пуста.');
+    setVoiceQueueNote(isVoiceAcceptEnabled() ? 'Очередь голосов пуста.' : 'Приём голосовых записей отключён.');
   }
 }
 
 function handleIncomingVoiceSignal(data) {
+  if (!isVoiceAcceptEnabled()) return;
   if (!data || !data.id || !data.dataUrl) return;
   if (seenVoiceIds.has(data.id)) return;
   enqueueVoiceItem({
@@ -1642,6 +1658,7 @@ try {
 
 window.addEventListener('storage', ev => {
   if (ev.key !== VOICE_QUEUE_ITEM_KEY || !ev.newValue) return;
+  if (!isVoiceAcceptEnabled()) return;
   try {
     handleIncomingVoiceSignal(JSON.parse(ev.newValue));
   } catch (_) {}
@@ -1697,6 +1714,25 @@ async function sendVoiceToGist(entry) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return true;
 }
+
+$('voiceAcceptCheckbox')?.addEventListener('change', () => {
+  savePrefs();
+  if (!isVoiceAcceptEnabled()) {
+    voiceQueue.length = 0;
+    clearTimeout(voiceQueueWaitTimer);
+    voiceQueueWaitTimer = null;
+    voiceEpoch++;
+    stopCurrentVoiceAudio();
+    if (!isBusy && !directTtsActive) stopAvatarSpeech(false);
+    renderVoiceQueue();
+    setVoiceQueueNote('Приём голосовых записей выключен.');
+    addLog('sys', 'Приём голосовых записей выключен.');
+  } else {
+    renderVoiceQueue();
+    setVoiceQueueNote('Приём голосовых записей включён.');
+    addLog('sys', 'Приём голосовых записей включён.');
+  }
+});
 
 $('voiceRecBtn')?.addEventListener('click', async () => {
   if (mediaRecorder && mediaRecorder.state === 'recording') {
@@ -1776,8 +1812,12 @@ $('voiceSendQueueBtn')?.addEventListener('click', async () => {
     }
   }
 
-  enqueueVoiceItem(entry, true);
-  addLog('sys', `Голос от "${sender}" отправлен в очередь.`);
+  if (isVoiceAcceptEnabled()) {
+    enqueueVoiceItem(entry, true);
+    addLog('sys', `Голос от "${sender}" отправлен в очередь.`);
+  } else {
+    setVoiceQueueNote('Голос не добавлен в очередь: приём голосовых выключен.');
+  }
 });
 
 $('voiceSkipBtn')?.addEventListener('click', () => {
@@ -1912,24 +1952,28 @@ async function pollDirectGist() {
       }
     }
 
-    const rawVoice = data?.files?.['voice.json']?.content;
-    if (rawVoice) {
-      const vPayload = JSON.parse(rawVoice);
-      const vId = String(vPayload?.id || '');
-      if (vId && vPayload?.dataUrl) {
-        if (!lastGistVoiceId) {
-          lastGistVoiceId = vId;
-          seenVoiceIds.add(vId);
-          setDirectTtsNetStatus('Слушаю Gist', 'ok');
-        } else if (vId !== lastGistVoiceId && !seenVoiceIds.has(vId)) {
-          lastGistVoiceId = vId;
-          setDirectTtsNetStatus('Слушаю Gist', 'ok');
-          enqueueVoiceItem({
-            id: vId,
-            sender: vPayload.sender || 'Голос',
-            durationMs: vPayload.durationMs || 3000,
-            dataUrl: vPayload.dataUrl
-          }, false);
+    const voiceFile = data?.files?.['voice.json'];
+    if (voiceFile && isVoiceAcceptEnabled()) {
+      if (voiceFile.truncated) {
+        setVoiceQueueNote('voice.json обрезан GitHub — запиши короче (до 5–7с).');
+      } else if (voiceFile.content) {
+        const vPayload = JSON.parse(voiceFile.content);
+        const vId = String(vPayload?.id || '');
+        if (vId && vPayload?.dataUrl) {
+          if (!lastGistVoiceId) {
+            lastGistVoiceId = vId;
+            seenVoiceIds.add(vId);
+            setDirectTtsNetStatus('Слушаю Gist', 'ok');
+          } else if (vId !== lastGistVoiceId && !seenVoiceIds.has(vId)) {
+            lastGistVoiceId = vId;
+            setDirectTtsNetStatus('Слушаю Gist', 'ok');
+            enqueueVoiceItem({
+              id: vId,
+              sender: vPayload.sender || 'Голос',
+              durationMs: vPayload.durationMs || 3000,
+              dataUrl: vPayload.dataUrl
+            }, false);
+          }
         }
       }
     }
@@ -2285,6 +2329,7 @@ function connectTwitch() {
 $('connectBtn').onclick = connectTwitch;
 
 loadSettings();
+renderVoiceQueue();
 syncObsMouthUi();
 stopAvatarSpeech(true);
 scheduleImprov();
